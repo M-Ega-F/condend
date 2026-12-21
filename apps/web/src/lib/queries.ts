@@ -1,0 +1,186 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import {
+  ATTENTION_LABELS,
+  ATTENTION_STATUSES,
+  FINISHED_STATUSES,
+  QUEUE_FILTER_STATUSES,
+  RUNNING_STATUSES,
+  type AttentionStatus,
+  type QueueFilter,
+} from "./labels";
+import type { JobRow, LogRow } from "./types";
+
+export type QueryResult<T> = { ok: true; data: T } | { ok: false; message: string };
+
+export type JobListItem = JobRow & { articleTitle: string | null };
+
+export type OverviewData = {
+  counts: {
+    activeSources: number;
+    articles: number;
+    openJobs: number;
+    storedVideos: number;
+  };
+  attention: { status: AttentionStatus; count: number; label: string }[];
+  activeJobs: JobListItem[];
+  recentLogs: LogRow[];
+};
+
+export type QueueCounts = Record<QueueFilter, number>;
+
+const JOB_COLUMNS =
+  "id, article_id, production_mode, status, current_stage, progress, priority, retry_count, max_retries, last_error, lease_owner, lease_expires_at, created_at, updated_at, completed_at, articles(title)";
+const LOG_COLUMNS = "id, job_id, stage, level, message, provider, created_at";
+const CLOSED_JOB_FILTER = "(completed,failed,cancelled)";
+
+function toJobItem(raw: unknown): JobListItem {
+  const row = raw as JobRow & { articles?: unknown };
+  let articleTitle: string | null = null;
+  const article = row.articles;
+
+  if (Array.isArray(article)) {
+    const first = article[0] as { title?: unknown } | undefined;
+    if (first && typeof first.title === "string") {
+      articleTitle = first.title;
+    }
+  } else if (article && typeof article === "object" && "title" in article) {
+    const title = (article as { title?: unknown }).title;
+    if (typeof title === "string") {
+      articleTitle = title;
+    }
+  }
+
+  return { ...row, progress: Number(row.progress ?? 0), articleTitle };
+}
+
+export async function getOverview(supabase: SupabaseClient): Promise<QueryResult<OverviewData>> {
+  const [sourcesRes, articlesRes, openJobsRes, videosRes, attentionRes, activeJobsRes, logsRes] =
+    await Promise.all([
+      supabase.from("rss_sources").select("id", { count: "exact" }).eq("enabled", true).limit(1),
+      supabase.from("articles").select("id", { count: "exact", head: true }),
+      supabase
+        .from("video_jobs")
+        .select("id", { count: "exact", head: true })
+        .not("status", "in", CLOSED_JOB_FILTER),
+      supabase
+        .from("generated_videos")
+        .select("id", { count: "exact", head: true })
+        .is("deleted_at", null),
+      supabase.from("video_jobs").select("status").in("status", [...ATTENTION_STATUSES]),
+      supabase
+        .from("video_jobs")
+        .select(JOB_COLUMNS)
+        .not("status", "in", CLOSED_JOB_FILTER)
+        .order("updated_at", { ascending: false })
+        .limit(5),
+      supabase
+        .from("workflow_logs")
+        .select(LOG_COLUMNS)
+        .order("created_at", { ascending: false })
+        .limit(6),
+    ]);
+
+  const firstError = [
+    sourcesRes,
+    articlesRes,
+    openJobsRes,
+    videosRes,
+    attentionRes,
+    activeJobsRes,
+    logsRes,
+  ].find((result) => result.error)?.error;
+  if (firstError) {
+    return { ok: false, message: firstError.message };
+  }
+
+  const tally = new Map<string, number>();
+  for (const row of (attentionRes.data ?? []) as { status: string }[]) {
+    tally.set(row.status, (tally.get(row.status) ?? 0) + 1);
+  }
+
+  const attention = ATTENTION_STATUSES.flatMap((status) => {
+    const count = tally.get(status) ?? 0;
+    return count > 0 ? [{ status, count, label: ATTENTION_LABELS[status] }] : [];
+  });
+
+  return {
+    ok: true,
+    data: {
+      counts: {
+        activeSources: sourcesRes.count ?? 0,
+        articles: articlesRes.count ?? 0,
+        openJobs: openJobsRes.count ?? 0,
+        storedVideos: videosRes.count ?? 0,
+      },
+      attention,
+      activeJobs: ((activeJobsRes.data ?? []) as unknown[]).map(toJobItem),
+      recentLogs: (logsRes.data ?? []) as unknown as LogRow[],
+    },
+  };
+}
+
+export async function getJobs(
+  supabase: SupabaseClient,
+  filter: QueueFilter,
+): Promise<QueryResult<{ counts: QueueCounts; jobs: JobListItem[]; totalInView: number }>> {
+  const countByStatuses = (statuses: readonly JobRow["status"][]) =>
+    supabase
+      .from("video_jobs")
+      .select("id", { count: "exact", head: true })
+      .in("status", [...statuses]);
+
+  const baseList = supabase
+    .from("video_jobs")
+    .select(JOB_COLUMNS)
+    .order("updated_at", { ascending: false })
+    .limit(50);
+  const listQuery =
+    filter === "semua"
+      ? baseList
+      : baseList.in("status", [...QUEUE_FILTER_STATUSES[filter]]);
+
+  const [runningRes, attentionRes, finishedRes, listRes] = await Promise.all([
+    countByStatuses(RUNNING_STATUSES),
+    countByStatuses(ATTENTION_STATUSES),
+    countByStatuses(FINISHED_STATUSES),
+    listQuery,
+  ]);
+
+  const firstError = [runningRes, attentionRes, finishedRes, listRes].find(
+    (result) => result.error,
+  )?.error;
+  if (firstError) {
+    return { ok: false, message: firstError.message };
+  }
+
+  const counts: QueueCounts = {
+    berjalan: runningRes.count ?? 0,
+    perhatian: attentionRes.count ?? 0,
+    selesai: finishedRes.count ?? 0,
+    semua: (runningRes.count ?? 0) + (attentionRes.count ?? 0) + (finishedRes.count ?? 0),
+  };
+
+  return {
+    ok: true,
+    data: {
+      counts,
+      jobs: ((listRes.data ?? []) as unknown[]).map(toJobItem),
+      totalInView: counts[filter],
+    },
+  };
+}
+
+export async function getLogs(supabase: SupabaseClient): Promise<QueryResult<LogRow[]>> {
+  const { data, error } = await supabase
+    .from("workflow_logs")
+    .select(LOG_COLUMNS)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+
+  return { ok: true, data: (data ?? []) as unknown as LogRow[] };
+}

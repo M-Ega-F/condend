@@ -1,0 +1,62 @@
+name: Deploy Worker
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Trigger Northflank build
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push')
+    steps:
+      - name: Check Northflank configuration
+        env:
+          NORTHFLANK_API_TOKEN: ${{ secrets.NORTHFLANK_API_TOKEN }}
+          NORTHFLANK_PROJECT_ID: ${{ secrets.NORTHFLANK_PROJECT_ID }}
+          NORTHFLANK_SERVICE_ID: ${{ secrets.NORTHFLANK_SERVICE_ID }}
+        run: |
+          missing=0
+          for name in NORTHFLANK_API_TOKEN NORTHFLANK_PROJECT_ID NORTHFLANK_SERVICE_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret ${name} belum diisi."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      # Combined service di Northflank: build sukses langsung menggulirkan deployment.
+      # Body menyebut branch main karena build service git wajib memilih branch atau pull request.
+      - name: Start build on Northflank
+        env:
+          NORTHFLANK_API_TOKEN: ${{ secrets.NORTHFLANK_API_TOKEN }}
+          NORTHFLANK_PROJECT_ID: ${{ secrets.NORTHFLANK_PROJECT_ID }}
+          NORTHFLANK_SERVICE_ID: ${{ secrets.NORTHFLANK_SERVICE_ID }}
+        run: |
+          set -euo pipefail
+          response=$(curl --silent --show-error --fail-with-body \
+            --request POST \
+            --header "Authorization: Bearer ${NORTHFLANK_API_TOKEN}" \
+            --header "Content-Type: application/json" \
+            --data '{"branch":"main"}' \
+            "https://api.northflank.com/v1/projects/${NORTHFLANK_PROJECT_ID}/services/${NORTHFLANK_SERVICE_ID}/build")
+          build_id=$(echo "${response}" | jq --raw-output '.data.id // empty')
+          if [ -z "${build_id}" ]; then
+            echo "::error::Northflank tidak mengembalikan build id."
+            echo "${response}"
+            exit 1
+          fi
+          echo "${response}" | jq --raw-output '"Build " + .data.id + " dimulai untuk branch " + (.data.branch // "default") + " (status " + (.data.status // "unknown") + ")."'

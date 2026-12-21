@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local databases & misc
+*.log
+*.local
+.DS_Store
+Thumbs.db
+.vercel
+.turbo
+
+# Supabase local
+supabase/.temp/
+supabase/.branches/
+
+# OS / editors
+.idea/
+.vscode/

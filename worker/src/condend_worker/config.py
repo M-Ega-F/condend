@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import os
+import socket
+from functools import lru_cache
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+
+
+def default_worker_id() -> str:
+    return f"worker-{socket.gethostname()}-{os.getpid()}"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    environment: str = "development"
+    log_level: str = "INFO"
+
+    supabase_db_url: str | None = None
+    supabase_url: str | None = None
+    supabase_service_role_key: str | None = None
+
+    port: int = Field(default=8000, ge=1, le=65535)
+    worker_health_host: str = "0.0.0.0"
+    worker_id: str = Field(default_factory=default_worker_id)
+    worker_poll_interval_seconds: float = Field(default=2.0, ge=0.1, le=60)
+    worker_lease_seconds: int = Field(default=60, ge=10, le=3600)
+    worker_heartbeat_interval_seconds: float = Field(default=15.0, ge=1.0, le=600)
+    worker_smoke_delay_seconds: float = Field(default=0.0, ge=0, le=30)
+
+    r2_account_id: str | None = None
+    r2_access_key_id: str | None = None
+    r2_secret_access_key: str | None = None
+    r2_bucket_name: str | None = None
+    r2_allowed_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    r2_cors_max_age_seconds: int = Field(default=3600, ge=0)
+    r2_tmp_retention_days: int = Field(default=7, ge=1, le=365)
+    r2_abort_multipart_days: int = Field(default=1, ge=1, le=30)
+
+    @field_validator("log_level")
+    @classmethod
+    def normalize_log_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in VALID_LOG_LEVELS:
+            raise ValueError(f"log_level must be one of {sorted(VALID_LOG_LEVELS)}")
+        return level
+
+    @field_validator("r2_allowed_origins")
+    @classmethod
+    def validate_origins(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in value:
+            origin = raw.strip().rstrip("/")
+            if not origin.startswith(("http://", "https://")) or origin == "*":
+                raise ValueError("each R2 allowed origin must be an explicit http(s) origin")
+            cleaned.append(origin)
+        if not cleaned:
+            raise ValueError("at least one R2 allowed origin is required")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_lease_heartbeat(self) -> Settings:
+        if self.worker_heartbeat_interval_seconds >= self.worker_lease_seconds:
+            raise ValueError(
+                "worker_heartbeat_interval_seconds must be lower than worker_lease_seconds"
+            )
+        return self
+
+    @property
+    def r2_endpoint_url(self) -> str | None:
+        if not self.r2_account_id:
+            return None
+        return f"https://{self.r2_account_id}.r2.cloudflarestorage.com"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

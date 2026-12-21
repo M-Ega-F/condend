@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import logging
+import signal
+import threading
+from types import FrameType
+
+from condend_worker.config import Settings
+from condend_worker.db import JobStore
+from condend_worker.health import HealthServer
+from condend_worker.runner import JobRunner
+from condend_worker.store import PostgresJobStore, create_pool
+
+logger = logging.getLogger(__name__)
+
+
+class WorkerService:
+    """Always-on loop: claim -> process -> repeat, with graceful shutdown."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        store: JobStore,
+        *,
+        start_health_server: bool = True,
+    ) -> None:
+        self._settings = settings
+        self._store = store
+        self._runner = JobRunner(
+            store,
+            worker_id=settings.worker_id,
+            lease_seconds=settings.worker_lease_seconds,
+            heartbeat_interval_seconds=settings.worker_heartbeat_interval_seconds,
+            smoke_delay_seconds=settings.worker_smoke_delay_seconds,
+        )
+        self._stop = threading.Event()
+        self._health: HealthServer | None = None
+        if start_health_server:
+            self._health = HealthServer(
+                host=settings.worker_health_host,
+                port=settings.port,
+                worker_id=settings.worker_id,
+                ready_check=self._ready,
+            )
+
+    def _ready(self) -> bool:
+        return self._store.ping()
+
+    def request_stop(self, signum: int | None = None, _frame: FrameType | None = None) -> None:
+        if signum is not None:
+            logger.info("shutdown signal received", extra={"signal": signal.Signals(signum).name})
+        self._stop.set()
+
+    def run(self, *, once: bool = False) -> int:
+        if self._health is not None:
+            self._health.start()
+            logger.info("health server listening", extra={"port": self._health.port})
+        processed = 0
+        try:
+            while not self._stop.is_set():
+                try:
+                    job = self._store.claim_next_job(
+                        self._settings.worker_id, self._settings.worker_lease_seconds
+                    )
+                except Exception:
+                    logger.exception("failed to claim job; retrying after poll interval")
+                    if once:
+                        return 1
+                    self._stop.wait(self._settings.worker_poll_interval_seconds)
+                    continue
+
+                if job is None:
+                    if once:
+                        logger.info("no claimable job found")
+                        return 0
+                    self._stop.wait(self._settings.worker_poll_interval_seconds)
+                    continue
+
+                job_id = str(job["id"])
+                logger.info(
+                    "claimed job",
+                    extra={"job_id": job_id, "production_mode": job.get("production_mode")},
+                )
+                try:
+                    if self._runner.process(job):
+                        processed += 1
+                except Exception:
+                    # Retry, backoff, and status transitions land in Phase 6.
+                    logger.exception("job processing failed", extra={"job_id": job_id})
+                    if once:
+                        return 1
+
+                if once:
+                    return 0
+        finally:
+            if self._health is not None:
+                self._health.stop()
+            logger.info("worker loop stopped", extra={"processed_jobs": processed})
+        return 0
+
+
+def serve(settings: Settings, *, once: bool = False) -> int:
+    pool = create_pool(settings)
+    service = WorkerService(settings, PostgresJobStore(pool))
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, service.request_stop)
+    try:
+        return service.run(once=once)
+    finally:
+        pool.close()

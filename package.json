@@ -1,0 +1,23 @@
+{
+  "name": "condend",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "web:dev": "pnpm --filter web dev",
+    "web:build": "pnpm --filter web build",
+    "web:start": "pnpm --filter web start",
+    "web:lint": "pnpm --filter web lint",
+    "web:typecheck": "pnpm --filter web typecheck",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:status": "supabase status",
+    "db:reset": "supabase db reset",
+    "db:push": "supabase db push",
+    "worker:test": "uv run --project worker pytest",
+    "worker:lint": "uv run --project worker ruff check worker"
+  },
+  "devDependencies": {
+    "supabase": "3.7.0"
+  }
+}
