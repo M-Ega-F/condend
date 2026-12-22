@@ -42,3 +42,6 @@ supabase/.branches/
 # OS / editors
 .idea/
 .vscode/
+
+# Local worker media output (dev/e2e only)
+worker/.worker-media/
