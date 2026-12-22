@@ -536,6 +536,7 @@ class PostgresJobStore:
             "concurrency",
             "kill_switch",
             "manual_clips",
+            "r2_auto_delete",
         )
         with self._pool.connection() as conn:
             rows = conn.execute(
@@ -842,6 +843,52 @@ class PostgresJobStore:
                    and deleted_at is null
                 """,
                 (video_id,),
+            )
+
+    def r2_expiry_enabled(self) -> bool:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "select value from public.app_settings where key = 'r2_auto_delete'"
+            ).fetchone()
+            return bool(row and row["value"] is True)
+
+    def pending_r2_expiry(self) -> list[dict[str, Any]]:
+        with self._pool.connection() as conn:
+            return conn.execute(
+                "select storage_key, etag from public.r2_expiry_pending order by queued_at"
+            ).fetchall()
+
+    def queue_r2_expiry(self, key: str, etag: str) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """insert into public.r2_expiry_pending(storage_key, etag) values (%s, %s)
+                   on conflict (storage_key) do nothing""", (key, etag),
+            )
+
+    def discard_r2_expiry(self, key: str, etag: str) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                "delete from public.r2_expiry_pending where storage_key = %s and etag = %s",
+                (key, etag),
+            )
+
+    def finish_r2_expiry(self, key: str, etag: str) -> None:
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute(
+                """update public.media_assets set status = 'deleted', deleted_at = now()
+                   where storage_key = %s and deleted_at is null""", (key,),
+            )
+            conn.execute(
+                """update public.generated_videos set deleted_at = coalesce(deleted_at, now())
+                   where storage_key = %s or subtitle_key = %s""", (key, key),
+            )
+            conn.execute(
+                "update public.generated_videos set thumbnail_key = null where thumbnail_key = %s",
+                (key,),
+            )
+            conn.execute(
+                "delete from public.r2_expiry_pending where storage_key = %s and etag = %s",
+                (key, etag),
             )
 
     def enqueue_article_job(

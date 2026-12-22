@@ -5,7 +5,7 @@ import { ErrorState, SectionHeader } from "@/components/page-states";
 import { requireAdmin } from "@/lib/auth";
 import { getSettings } from "@/lib/queries";
 
-import { AiSettingsForm, VideoSettingsForm } from "./forms";
+import { AiSettingsForm, AutomationSettingsForm, VideoSettingsForm } from "./forms";
 
 export const metadata: Metadata = { title: "Pengaturan" };
 
@@ -42,6 +42,7 @@ export default async function SettingsPage() {
   const values = result.data;
   const ai = asRecord(values.ai);
   const video = asRecord(values.video);
+  const whatsapp = asRecord(values.whatsapp);
 
   return (
     <>
@@ -72,6 +73,15 @@ export default async function SettingsPage() {
           scenesMax={asNumber(video.scenes_max, 6)}
           retentionDays={asNumber(values.retention_days, 3)}
           defaultMode={asString(values.default_production_mode, "auto")}
+        />
+      </section>
+
+      <section aria-labelledby="pengaturan-otomatisasi" className="mt-12 border-t border-rule pt-8">
+        <SectionHeader id="pengaturan-otomatisasi" title="WhatsApp dan retensi R2" />
+        <AutomationSettingsForm
+          enabled={whatsapp.enabled === true}
+          numbers={Array.isArray(whatsapp.numbers) ? whatsapp.numbers.filter((n): n is string => typeof n === "string") : []}
+          autoDelete={values.r2_auto_delete === true}
         />
       </section>
 

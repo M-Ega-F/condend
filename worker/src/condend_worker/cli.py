@@ -40,6 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
     retention_cmd.add_argument(
         "--days", type=int, default=None, help="Override app_settings.retention_days"
     )
+    sub.add_parser("r2-expiry-preview", help="Count expired R2 objects without deleting")
 
     rss_cmd = sub.add_parser("rss-poll", help="Poll RSS sources or import historical articles")
     rss_cmd.add_argument("--manual", action="store_true", help="Record the run as a manual trigger")
@@ -152,6 +153,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = run_retention_cleanup(store, storage, retention_days=args.days, limit=500)
             print(json.dumps(result, ensure_ascii=False))
             return 0 if not result["errors"] else 1
+        finally:
+            pool.close()
+
+    if args.command == "r2-expiry-preview":
+        import json
+
+        from condend_worker.pipeline.r2_expiry import run_r2_expiry
+        from condend_worker.storage import build_storage
+        from condend_worker.store import PostgresJobStore, create_pool
+
+        pool = create_pool(settings)
+        try:
+            result = run_r2_expiry(PostgresJobStore(pool), build_storage(settings), dry_run=True)
+            print(json.dumps(result, ensure_ascii=False))
+            return 1 if result["errors"] else 0
         finally:
             pool.close()
 

@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None
 
+    openwa_base_url: str | None = None
+    openwa_api_key: str | None = None
+    openwa_session_id: str | None = None
+    openwa_webhook_secret: str | None = None
+
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
 

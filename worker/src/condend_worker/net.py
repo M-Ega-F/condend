@@ -57,7 +57,7 @@ def http_request(
     request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
     # Authorization headers must never be forwarded to a redirect destination.
     sensitive = any(
-        name.lower() in {"authorization", "proxy-authorization", "cookie", "apikey"}
+        name.lower() in {"authorization", "proxy-authorization", "cookie", "apikey", "x-api-key"}
         for name in request_headers
     )
     opener = (

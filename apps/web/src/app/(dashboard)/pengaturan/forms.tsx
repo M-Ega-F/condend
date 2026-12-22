@@ -4,7 +4,11 @@ import { useActionState } from "react";
 
 import type { ActionState } from "@/lib/action-state";
 
-import { saveAiSettingsAction, saveVideoSettingsAction } from "../actions";
+import {
+  saveAiSettingsAction,
+  saveAutomationSettingsAction,
+  saveVideoSettingsAction,
+} from "../actions";
 
 const INPUT_CLASS =
   "mt-1.5 block min-h-11 w-full rounded-[3px] border border-rule-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-muted hover:border-ink focus:border-ink disabled:cursor-not-allowed disabled:opacity-60";
@@ -25,6 +29,52 @@ function FormMessage({ state, id }: { state: ActionState; id: string }) {
     >
       {state.message}
     </p>
+  );
+}
+
+export function AutomationSettingsForm({
+  enabled,
+  numbers,
+  autoDelete,
+}: {
+  enabled: boolean;
+  numbers: string[];
+  autoDelete: boolean;
+}) {
+  const [state, action, pending] = useActionState<ActionState, FormData>(
+    saveAutomationSettingsAction,
+    null,
+  );
+  return (
+    <form action={action} className="mt-4 grid gap-4">
+      <label className="flex items-center gap-3 text-sm text-ink">
+        <input type="checkbox" name="whatsapp_enabled" value="1" defaultChecked={enabled} />
+        Aktifkan notifikasi dan approval WhatsApp
+      </label>
+      <div>
+        <label htmlFor="whatsapp-numbers" className={LABEL_CLASS}>Nomor WhatsApp</label>
+        <textarea
+          id="whatsapp-numbers"
+          name="whatsapp_numbers"
+          rows={4}
+          defaultValue={numbers.join("\n")}
+          className={INPUT_CLASS}
+          placeholder="628123456789"
+        />
+        <p className={HINT_CLASS}>Satu nomor internasional per baris. Semua nomor menerima notifikasi dan boleh approve.</p>
+      </div>
+      <label className="flex items-center gap-3 text-sm text-ink">
+        <input type="checkbox" name="r2_auto_delete" value="1" defaultChecked={autoDelete} />
+        Hapus semua objek R2 berumur 24 jam
+      </label>
+      <p className={HINT_CLASS}>Termasuk media aktif. Tautan terhapus dapat berhenti berfungsi. Saat nonaktif, retensi video lama tetap berlaku.</p>
+      <div>
+        <button type="submit" disabled={pending} className={BUTTON_CLASS}>
+          {pending ? "Menyimpan..." : "Simpan otomatisasi"}
+        </button>
+      </div>
+      <FormMessage state={state} id="otomatisasi-galat" />
+    </form>
   );
 }
 
@@ -123,14 +173,14 @@ export function AiSettingsForm({
       <div className="flex items-center gap-3 sm:col-span-2">
         <input
           id="ai-approval-required"
-          name="approval_required"
+          name="auto_approve"
           type="checkbox"
           value="1"
-          defaultChecked={approvalRequired}
+          defaultChecked={!approvalRequired}
           className="size-5 rounded-[3px] border border-rule-strong accent-[var(--accent)]"
         />
         <label htmlFor="ai-approval-required" className="text-sm text-ink">
-          Wajib review script dan storyboard sebelum produksi
+          Setujui semua script baru secara otomatis
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-3 sm:col-span-2">

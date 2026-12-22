@@ -19,6 +19,7 @@ from condend_worker.reliability import production_pause_reason
 from condend_worker.runner import JobRunner
 from condend_worker.storage import build_storage
 from condend_worker.store import PostgresJobStore, create_pool
+from condend_worker.whatsapp import WhatsAppBridge
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class WorkerService:
         ingestion_handler: Callable[[], bool] | None = None,
         generator: StructuredGenerator | None = None,
         maintenance_handler: Callable[[], None] | None = None,
+        webhook: Callable[[bytes, str], int] | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
@@ -56,6 +58,7 @@ class WorkerService:
                 port=settings.port,
                 worker_id=settings.worker_id,
                 ready_check=self._ready,
+                webhook=webhook,
             )
 
     def _ready(self) -> bool:
@@ -141,7 +144,37 @@ def serve(settings: Settings, *, once: bool = False) -> int:
     pool = create_pool(settings)
     ingestion_store = PostgresIngestionStore(pool)
     store = PostgresJobStore(pool)
-    state: dict[str, object] = {"last_retention": 0.0, "last_dispatch_check": 0.0, "storage": None}
+    whatsapp = WhatsAppBridge(settings, pool)
+    state: dict[str, object] = {
+        "last_retention": 0.0, "last_dispatch_check": 0.0, "storage": None
+    }
+    automation_stop = threading.Event()
+    expiry_storage = None
+
+    def automation_loop() -> None:
+        nonlocal expiry_storage
+        from condend_worker.pipeline.r2_expiry import run_r2_expiry
+
+        last_expiry = 0.0
+        interval = settings.retention_check_interval_seconds or 3600
+        while not automation_stop.is_set():
+            try:
+                now = time.monotonic()
+                if (not last_expiry or now - last_expiry >= interval) and store.r2_expiry_enabled():
+                    if expiry_storage is None:
+                        expiry_storage = build_storage(settings)
+                    result = run_r2_expiry(store, expiry_storage)
+                    if result["errors"]:
+                        logger.error("R2 expiry errors", extra={"result": result})
+                    last_expiry = now
+            except Exception:
+                logger.exception("R2 expiry pass failed")
+            try:
+                if whatsapp.configured():
+                    whatsapp.dispatch(automation_stop)
+            except Exception:
+                logger.exception("WhatsApp dispatch failed")
+            automation_stop.wait(5)
 
     def maintenance() -> None:
         now = time.monotonic()
@@ -152,26 +185,36 @@ def serve(settings: Settings, *, once: bool = False) -> int:
                 if production_pause_reason(store) is None:
                     for job_id in store.reserve_render_redispatches():
                         trigger_render_job(settings, condend_job_id=job_id)
+        expiry_enabled = store.r2_expiry_enabled()
         interval = settings.retention_check_interval_seconds
-        if interval <= 0:
+        if interval <= 0 and not expiry_enabled:
             return
+        interval = interval or 3600
         last = float(state["last_retention"] or 0.0)
         if last and now - last < interval:
             return
         state["last_retention"] = now
         if state["storage"] is None:
             state["storage"] = build_storage(settings)
-        run_retention_cleanup(store, state["storage"])  # type: ignore[arg-type]
+        if not expiry_enabled:
+            run_retention_cleanup(store, state["storage"])  # type: ignore[arg-type]
 
     service = WorkerService(
         settings,
         store,
         ingestion_handler=lambda: run_queued(settings, ingestion_store),
         maintenance_handler=maintenance,
+        webhook=whatsapp.webhook,
     )
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, service.request_stop)
+    automation = threading.Thread(target=automation_loop, name="automation", daemon=True)
+    if not once:
+        automation.start()
     try:
         return service.run(once=once)
     finally:
+        automation_stop.set()
+        if not once:
+            automation.join(timeout=35)
         pool.close()

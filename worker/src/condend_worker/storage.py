@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -11,6 +14,13 @@ logger = logging.getLogger(__name__)
 
 class StorageError(Exception):
     """Raised when a media object cannot be read or written."""
+
+
+@dataclass(frozen=True)
+class R2Object:
+    key: str
+    modified: datetime
+    etag: str
 
 
 class ObjectStorage(Protocol):
@@ -167,6 +177,39 @@ class R2Storage:
 
         try:
             self._client.delete_object(Bucket=self._bucket, Key=normalize_key(key))
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"R2 delete failed for {key}: {exc}") from exc
+
+    def list_objects(self) -> Iterator[R2Object]:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            pages = self._client.get_paginator("list_objects_v2").paginate(Bucket=self._bucket)
+            for page in pages:
+                for item in page.get("Contents", []):
+                    yield R2Object(item["Key"], item["LastModified"], item["ETag"])
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"R2 list failed: {exc}") from exc
+
+    def object_info(self, key: str) -> R2Object | None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            item = self._client.head_object(Bucket=self._bucket, Key=key)
+            return R2Object(key, item["LastModified"], item["ETag"])
+        except ClientError as exc:
+            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
+                return None
+            raise StorageError(f"R2 head failed for {key}: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageError(f"R2 head failed for {key}: {exc}") from exc
+
+    def delete_listed_object(self, key: str) -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        # Use the exact key returned by R2, including spaces or repeated slashes.
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key)
         except (BotoCoreError, ClientError) as exc:
             raise StorageError(f"R2 delete failed for {key}: {exc}") from exc
 

@@ -89,6 +89,8 @@ export const SETTING_KEYS = [
   "daily_video_cap",
   "kill_switch",
   "quota_limits",
+  "whatsapp",
+  "r2_auto_delete",
 ] as const;
 
 export type QueueCounts = Record<QueueFilter, number>;

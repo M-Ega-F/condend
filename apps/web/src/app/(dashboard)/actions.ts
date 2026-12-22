@@ -608,7 +608,7 @@ export async function saveAiSettingsAction(
   const imageProvider = String(formData.get("image_provider") ?? "").trim();
   const language = formData.get("language") === "en" ? "en" : "id";
   const tone = String(formData.get("tone") ?? "").trim() || "informatif";
-  const approvalRequired = formData.get("approval_required") === "1";
+  const approvalRequired = formData.get("auto_approve") !== "1";
   if (!model) {
     return { ok: false, message: "Model teks wajib diisi." };
   }
@@ -645,6 +645,29 @@ export async function saveAiSettingsAction(
   revalidatePath("/pengaturan");
   revalidateDashboard();
   return { ok: true, message: "Pengaturan AI disimpan." };
+}
+
+export async function saveAutomationSettingsAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase } = await requireAdmin();
+  const raw = String(formData.get("whatsapp_numbers") ?? "");
+  const numbers = [...new Set(raw.split(/[\s,;]+/).filter(Boolean).map((n) => n.replace(/^\+/, "")))];
+  if (numbers.length > 100 || numbers.some((n) => !/^[1-9]\d{7,14}$/.test(n))) {
+    return { ok: false, message: "Gunakan maksimal 100 nomor internasional, 8–15 digit per nomor." };
+  }
+  const enabled = formData.get("whatsapp_enabled") === "1";
+  if (enabled && numbers.length === 0) {
+    return { ok: false, message: "Tambahkan minimal satu nomor WhatsApp." };
+  }
+  const { error } = await supabase.from("app_settings").upsert([
+    { key: "whatsapp", value: { enabled, numbers } },
+    { key: "r2_auto_delete", value: formData.get("r2_auto_delete") === "1" },
+  ]);
+  if (error) return { ok: false, message: describeDbError(error.message) };
+  revalidatePath("/pengaturan");
+  return { ok: true, message: "Pengaturan otomatisasi disimpan." };
 }
 
 export async function saveVideoSettingsAction(

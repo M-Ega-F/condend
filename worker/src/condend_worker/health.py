@@ -18,9 +18,11 @@ class _HealthServer(ThreadingHTTPServer):
         *,
         worker_id: str,
         ready_check: Callable[[], bool],
+        webhook: Callable[[bytes, str], int] | None = None,
     ) -> None:
         self.worker_id = worker_id
         self.ready_check = ready_check
+        self.webhook = webhook
         super().__init__(server_address, handler)
 
 
@@ -41,6 +43,28 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self._respond(status, {"status": state, "worker_id": self.server.worker_id})
         else:
             self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def do_POST(self) -> None:
+        if self.path.split("?", 1)[0] != "/webhooks/openwa" or self.server.webhook is None:
+            self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._respond(HTTPStatus.LENGTH_REQUIRED, {"error": "length_required"})
+            return
+        if not 0 < length <= 65536:
+            self._respond(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "invalid_length"})
+            return
+        try:
+            self.connection.settimeout(10)
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("incomplete body")
+            status = self.server.webhook(body, self.headers.get("X-OpenWA-Signature", ""))
+        except Exception:
+            status = 503
+        self._respond(HTTPStatus(status), {"status": "ok" if status == 200 else "error"})
 
     def _respond(self, status: HTTPStatus, payload: dict[str, str]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -65,9 +89,11 @@ class HealthServer:
         port: int,
         worker_id: str,
         ready_check: Callable[[], bool],
+        webhook: Callable[[bytes, str], int] | None = None,
     ) -> None:
         self._httpd = _HealthServer(
-            (host, port), _HealthHandler, worker_id=worker_id, ready_check=ready_check
+            (host, port), _HealthHandler, worker_id=worker_id, ready_check=ready_check,
+            webhook=webhook,
         )
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, name="health-server", daemon=True

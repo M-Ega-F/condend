@@ -197,3 +197,22 @@ pemicu Northflank yang lama tetap tersedia.
 - **Kuota.** Worker berhenti mengklaim job saat kill switch aktif, batas video harian tercapai, atau kuota harian Gemini/gambar/TTS tercapai (`production_pause_reason`). Pemakaian dicatat ke `provider_usage` (Gemini request, gambar, karakter TTS, trek musik, detik render).
 - **Kill switch.** Saklar di `app_settings.kill_switch`, dapat diubah dari halaman Biaya dan kuota di dashboard. Worker dan render job memeriksanya sebelum mulai.
 - **Retensi.** Sweep berkala menghapus file video/SRT kedaluwarsa dari storage dan mempertahankan metadata; file juga bisa dihapus manual dari detail video di dashboard.
+# WhatsApp dan retensi R2
+
+Terapkan migrasi `20261222090008_whatsapp_r2_automation.sql` sebelum menjalankan versi worker ini. Di Pengaturan, daftar nomor WhatsApp menggunakan format internasional seperti `628123456789`. Nomor dalam daftar menerima notifikasi dan dapat menyetujui script.
+
+## OpenWA
+
+Atur `OPENWA_BASE_URL`, `OPENWA_API_KEY`, `OPENWA_SESSION_ID`, dan `OPENWA_WEBHOOK_SECRET` pada worker yang berjalan terus. Gunakan alamat HTTPS untuk gateway remote dan secret acak minimal 32 karakter. Hubungkan sesi WhatsApp di OpenWA terlebih dahulu.
+
+Daftarkan webhook OpenWA untuk event `message.received` ke `https://HOST-WORKER/webhooks/openwa` dengan secret yang sama. Endpoint ini disediakan oleh server health worker, sehingga host worker harus dapat diakses OpenWA melalui HTTPS. Aktifkan WhatsApp di dashboard setelah konfigurasi siap.
+
+Notifikasi dikirim saat script menunggu review, video selesai, atau job gagal. Untuk menyetujui, balas `APPROVE <kode>` sesuai pesan. Kode berlaku 24 jam dan terikat pada nomor serta versi script. Perubahan script membuat kode lama tidak berlaku. Pengiriman yang gagal dicoba ulang hingga delapan kali.
+
+## Auto approve dan R2
+
+Opsi auto approve menyetujui semua script baru tanpa review ketika aktif. Saat nonaktif, admin dapat menyetujui lewat dashboard atau nomor WhatsApp yang diizinkan.
+
+Opsi auto delete R2 nonaktif secara default. Saat aktif, worker menghapus semua objek di bucket yang berumur minimal 24 jam sejak terakhir diubah, termasuk aset aktif. Bucket tetap ada. Pemeriksaan berjalan berkala sesuai `RETENTION_CHECK_INTERVAL_SECONDS` (default 3600 detik). Kebijakan retensi video lama ditangguhkan selama opsi ini aktif.
+
+Untuk melihat jumlah objek yang memenuhi batas umur tanpa menghapusnya, jalankan `uv run condend-worker r2-expiry-preview` dari folder worker. Pastikan bucket khusus Condend sebelum mengaktifkan opsi. Penghapusan permanen dapat membuat tautan video berhenti berfungsi.
