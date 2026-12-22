@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import signal
 import threading
+import time
 from collections.abc import Callable
 from types import FrameType
 
@@ -12,7 +13,9 @@ from condend_worker.db import JobStore
 from condend_worker.health import HealthServer
 from condend_worker.ingest.runner import run_queued
 from condend_worker.ingest.store import PostgresIngestionStore
+from condend_worker.pipeline.retention import run_retention_cleanup
 from condend_worker.runner import JobRunner
+from condend_worker.storage import build_storage
 from condend_worker.store import PostgresJobStore, create_pool
 
 logger = logging.getLogger(__name__)
@@ -29,10 +32,12 @@ class WorkerService:
         start_health_server: bool = True,
         ingestion_handler: Callable[[], bool] | None = None,
         generator: StructuredGenerator | None = None,
+        maintenance_handler: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
         self._ingestion_handler = ingestion_handler
+        self._maintenance_handler = maintenance_handler
         self._runner = JobRunner(
             store,
             worker_id=settings.worker_id,
@@ -66,6 +71,11 @@ class WorkerService:
         processed = 0
         try:
             while not self._stop.is_set():
+                if self._maintenance_handler is not None:
+                    try:
+                        self._maintenance_handler()
+                    except Exception:
+                        logger.exception("maintenance handler failed; continuing")
                 try:
                     job = self._store.claim_next_job(
                         self._settings.worker_id, self._settings.worker_lease_seconds
@@ -116,10 +126,27 @@ class WorkerService:
 def serve(settings: Settings, *, once: bool = False) -> int:
     pool = create_pool(settings)
     ingestion_store = PostgresIngestionStore(pool)
+    store = PostgresJobStore(pool)
+    state: dict[str, object] = {"last_retention": 0.0, "storage": None}
+
+    def maintenance() -> None:
+        interval = settings.retention_check_interval_seconds
+        if interval <= 0:
+            return
+        now = time.monotonic()
+        last = float(state["last_retention"] or 0.0)
+        if last and now - last < interval:
+            return
+        state["last_retention"] = now
+        if state["storage"] is None:
+            state["storage"] = build_storage(settings)
+        run_retention_cleanup(store, state["storage"])  # type: ignore[arg-type]
+
     service = WorkerService(
         settings,
-        PostgresJobStore(pool),
+        store,
         ingestion_handler=lambda: run_queued(settings, ingestion_store),
+        maintenance_handler=maintenance,
     )
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, service.request_stop)

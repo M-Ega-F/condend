@@ -154,6 +154,7 @@ export type SceneRow = {
   job_id: string;
   scene_order: number;
   duration_seconds: number | string;
+  start_seconds: number | string | null;
   narration: string | null;
   subtitle_text: string | null;
   visual_type: VisualType;
@@ -164,6 +165,81 @@ export type SceneRow = {
   asset_requirements: string | null;
   prompt_pack: Record<string, unknown> | null;
   generation_status: string;
+  generation_error: string | null;
+  asset_id: string | null;
+};
+
+export type QcStatus = "pending" | "passed" | "failed";
+
+export type QcCheck = {
+  id: string;
+  label?: string;
+  passed: boolean;
+  detail?: string;
+};
+
+export type QcDetails = {
+  passed?: boolean;
+  summary?: string;
+  checked_at?: string;
+  checks?: QcCheck[];
+  failed_checks?: string[];
+  probe?: Record<string, unknown>;
+  timeline_duration_seconds?: number | null;
+  scene_count?: number;
+  cue_count?: number;
+};
+
+export type GeneratedVideoRow = {
+  id: string;
+  job_id: string;
+  article_id: string;
+  storage_key: string | null;
+  thumbnail_key: string | null;
+  subtitle_key: string | null;
+  duration_seconds: number | string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  file_size_bytes: number | string | null;
+  qc_status: QcStatus;
+  qc_details: QcDetails;
+  published_at: string | null;
+  publish_target: string | null;
+  deleted_at: string | null;
+  created_at: string;
+};
+
+export type MediaAssetType =
+  | "ai_image"
+  | "motion_graphic"
+  | "manual_clip"
+  | "voiceover"
+  | "subtitle"
+  | "music"
+  | "thumbnail";
+
+export type MediaAssetStatus = "pending" | "ready" | "failed" | "deleted";
+
+export type MediaAssetRow = {
+  id: string;
+  job_id: string | null;
+  scene_id: string | null;
+  type: MediaAssetType;
+  source: string;
+  storage_key: string;
+  mime_type: string;
+  size_bytes: number | string | null;
+  width: number | null;
+  height: number | null;
+  duration_seconds: number | string | null;
+  checksum: string | null;
+  license_info: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  provider: string | null;
+  status: MediaAssetStatus;
+  created_at: string;
+  deleted_at: string | null;
 };
 
 export type JobRow = {

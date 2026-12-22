@@ -8,6 +8,7 @@ const LINKS = [
   { href: "/sumber", label: "Sumber" },
   { href: "/artikel", label: "Artikel" },
   { href: "/antrean", label: "Antrean" },
+  { href: "/video", label: "Video" },
   { href: "/aktivitas", label: "Aktivitas" },
 ] as const;
 
@@ -27,7 +28,7 @@ export function SectionNav() {
             key={link.href}
             href={link.href}
             aria-current={active ? "page" : undefined}
-            className={`motion-safe-color inline-flex min-h-11 items-center border-b-[3px] pt-1 text-sm ${
+            className={`motion-safe-color inline-flex min-h-11 items-center border-b-[3px] px-1 pt-1 text-sm ${
               active
                 ? "border-accent font-semibold text-ink active:text-accent-strong"
                 : "border-transparent text-muted hover:border-rule-strong hover:text-ink active:text-accent"

@@ -8,14 +8,22 @@ from typing import Any
 from condend_worker.ai.gemini import StructuredGenerator, build_generator
 from condend_worker.config import Settings
 from condend_worker.db import JobStore
+from condend_worker.ops.northflank import trigger_render_job
 from condend_worker.pipeline.ai_content import (
     ContentSettings,
     analyze_article,
     generate_script,
     generate_storyboard,
 )
+from condend_worker.pipeline.media import (
+    MediaPipeline,
+    MediaPipelineError,
+    StageLeaseLostError,
+)
 
 logger = logging.getLogger(__name__)
+
+MEDIA_JOB_STATUSES = {"approved", "asset_generating", "audio_generating"}
 
 
 class PipelineError(Exception):
@@ -69,10 +77,12 @@ class LeaseKeeper:
 
 
 class JobRunner:
-    """Executes the Phase 3 AI content stages for a claimed job.
+    """Executes the Phase 3 content stages and Phase 4 media preparation.
 
-    Stages: analyzing -> script_generating -> storyboard_generating ->
+    Content: analyzing -> script_generating -> storyboard_generating ->
     awaiting_review (or approved when approval is disabled).
+    Media prep (after approval): asset_generating -> audio_generating ->
+    rendering (handed to the separate render job via claim_render_job).
     """
 
     def __init__(
@@ -84,6 +94,7 @@ class JobRunner:
         heartbeat_interval_seconds: float,
         settings: Settings | None = None,
         generator: StructuredGenerator | None = None,
+        media_pipeline: MediaPipeline | None = None,
     ) -> None:
         self._store = store
         self._worker_id = worker_id
@@ -91,6 +102,7 @@ class JobRunner:
         self._heartbeat_interval_seconds = heartbeat_interval_seconds
         self._settings = settings
         self._generator = generator
+        self._media_pipeline = media_pipeline
 
     def _resolve_generator(self, model: str) -> StructuredGenerator:
         if self._generator is not None:
@@ -98,6 +110,125 @@ class JobRunner:
         if self._settings is None:
             raise PipelineError("settings are required to build the Gemini client")
         return build_generator(self._settings, model)
+
+    def _resolve_media_pipeline(self) -> MediaPipeline:
+        if self._media_pipeline is not None:
+            return self._media_pipeline
+        if self._settings is None:
+            raise PipelineError("settings are required to run media pipeline")
+        self._media_pipeline = MediaPipeline(self._store, self._settings, self._worker_id)
+        return self._media_pipeline
+
+    def _run_media_stages(
+        self,
+        job: Mapping[str, Any],
+        article: Mapping[str, Any],
+        script: Mapping[str, Any] | None,
+    ) -> bool:
+        job_id = str(job["id"])
+        article_id = str(article["id"])
+        try:
+            pipeline = self._resolve_media_pipeline()
+            if script is None:
+                script = self._store.get_latest_script(article_id)
+                if script is None:
+                    raise MediaPipelineError(
+                        "asset_generating",
+                        "Script belum tersedia. Setujui script terlebih dahulu.",
+                    )
+            summary = pipeline.prepare(
+                job_id=job_id,
+                article=article,
+                script=script,
+                seed_salt=str(job.get("updated_at") or ""),
+            )
+        except StageLeaseLostError:
+            logger.warning("lease lost during media pipeline", extra={"job_id": job_id})
+            return False
+        except MediaPipelineError as exc:
+            logger.error(
+                "media pipeline failed",
+                extra={"job_id": job_id, "article_id": article_id, "stage": exc.stage},
+            )
+            self._store.fail_job(job_id, self._worker_id, stage=exc.stage, error=str(exc))
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage=exc.stage,
+                level="error",
+                message="Pipeline media gagal",
+                details={
+                    "worker_id": self._worker_id,
+                    "error": str(exc),
+                },
+            )
+            return False
+        except Exception as exc:
+            logger.exception(
+                "media pipeline crashed",
+                extra={"job_id": job_id, "article_id": article_id},
+            )
+            self._store.fail_job(
+                job_id,
+                self._worker_id,
+                stage="asset_generating",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage="asset_generating",
+                level="error",
+                message="Pipeline media gagal",
+                details={
+                    "worker_id": self._worker_id,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+            return False
+
+        stage = "rendering"
+        if not self._set_stage(
+            job_id,
+            article_id,
+            status="rendering",
+            stage=stage,
+            progress=88,
+            release_lease=True,
+        ):
+            return False
+        audio_summary = summary.get("audio") if isinstance(summary, Mapping) else {}
+        asset_summary = summary.get("assets") if isinstance(summary, Mapping) else {}
+        self._store.log_event(
+            job_id=job_id,
+            article_id=article_id,
+            stage=stage,
+            level="info",
+            message="Media siap; job diserahkan ke render job",
+            details={
+                "assets": asset_summary,
+                "audio": audio_summary,
+            },
+        )
+        triggered = (
+            trigger_render_job(self._settings, condend_job_id=job_id)
+            if self._settings is not None
+            else False
+        )
+        self._store.log_event(
+            job_id=job_id,
+            article_id=article_id,
+            stage=stage,
+            level="info" if triggered else "warning",
+            message=(
+                "Render job Northflank dipicu"
+                if triggered
+                else "Render job menunggu dipicu (jalankan `condend-worker render`)"
+            ),
+            details={"triggered": triggered},
+        )
+        return True
 
     def _set_stage(
         self,
@@ -137,7 +268,8 @@ class JobRunner:
             return False
         article_id = str(raw_article_id)
         production_mode = str(job.get("production_mode") or "auto")
-        stage = "analyzing"
+        initial_status = str(job.get("status") or "queued")
+        stage = "asset_generating" if initial_status in MEDIA_JOB_STATUSES else "analyzing"
         lease = LeaseKeeper(
             self._store,
             job_id=job_id,
@@ -150,6 +282,8 @@ class JobRunner:
             article = self._store.get_article(article_id)
             if article is None:
                 raise PipelineError(f"article {article_id} not found")
+            if initial_status in MEDIA_JOB_STATUSES:
+                return self._run_media_stages(job, article, None)
             settings = ContentSettings.from_row(self._store.get_content_settings())
             generator = self._resolve_generator(settings.model)
 
@@ -226,8 +360,7 @@ class JobRunner:
                     article_id,
                     status="approved",
                     stage=stage,
-                    progress=100,
-                    release_lease=True,
+                    progress=45,
                 ):
                     return False
                 self._store.log_event(
@@ -238,6 +371,7 @@ class JobRunner:
                     message="Script dan storyboard disetujui otomatis",
                     details={"script_id": str(script["id"])},
                 )
+                return self._run_media_stages(job, article, script)
             return True
         except Exception as exc:
             logger.exception(

@@ -56,6 +56,28 @@ class Settings(BaseSettings):
     r2_cors_max_age_seconds: int = Field(default=3600, ge=0)
     r2_tmp_retention_days: int = Field(default=7, ge=1, le=365)
     r2_abort_multipart_days: int = Field(default=1, ge=1, le=30)
+    storage_backend: str = "auto"
+    local_storage_dir: str = ".worker-media"
+
+    # -- Phase 4 media providers -----------------------------------------
+    cf_account_id: str | None = None
+    cf_api_token: str | None = None
+    pollinations_base_url: str = "https://image.pollinations.ai"
+    image_request_timeout_seconds: float = Field(default=90.0, ge=5, le=300)
+    piper_executable: str | None = None
+    piper_model_path: str | None = None
+    music_track_urls: list[str] = Field(default_factory=list)
+
+    # -- Phase 4 rendering / orchestration -------------------------------
+    render_fonts_dir: str | None = None
+    render_font_path: str | None = None
+    render_timeout_seconds: int = Field(default=1200, ge=30, le=3600)
+    render_lease_seconds: int = Field(default=900, ge=30, le=3600)
+    northflank_api_base_url: str = "https://api.northflank.com/v1"
+    northflank_api_token: str | None = None
+    northflank_project_id: str | None = None
+    northflank_render_job_id: str | None = None
+    retention_check_interval_seconds: int = Field(default=3600, ge=0, le=86400)
 
     @field_validator("log_level")
     @classmethod
@@ -78,11 +100,23 @@ class Settings(BaseSettings):
             raise ValueError("at least one R2 allowed origin is required")
         return cleaned
 
+    @field_validator("storage_backend")
+    @classmethod
+    def validate_storage_backend(cls, value: str) -> str:
+        backend = value.strip().lower()
+        if backend not in {"auto", "r2", "local"}:
+            raise ValueError("storage_backend must be one of auto, r2, local")
+        return backend
+
     @model_validator(mode="after")
     def validate_lease_heartbeat(self) -> Settings:
         if self.worker_heartbeat_interval_seconds >= self.worker_lease_seconds:
             raise ValueError(
                 "worker_heartbeat_interval_seconds must be lower than worker_lease_seconds"
+            )
+        if self.worker_heartbeat_interval_seconds >= self.render_lease_seconds:
+            raise ValueError(
+                "worker_heartbeat_interval_seconds must be lower than render_lease_seconds"
             )
         return self
 
@@ -91,6 +125,27 @@ class Settings(BaseSettings):
         if not self.r2_account_id:
             return None
         return f"https://{self.r2_account_id}.r2.cloudflarestorage.com"
+
+    @property
+    def r2_configured(self) -> bool:
+        return all(
+            (
+                self.r2_account_id,
+                self.r2_access_key_id,
+                self.r2_secret_access_key,
+                self.r2_bucket_name,
+            )
+        )
+
+    @property
+    def northflank_render_configured(self) -> bool:
+        return all(
+            (
+                self.northflank_api_token,
+                self.northflank_project_id,
+                self.northflank_render_job_id,
+            )
+        )
 
 
 @lru_cache

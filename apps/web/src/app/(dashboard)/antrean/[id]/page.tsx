@@ -1,28 +1,54 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { LogList } from "@/components/log-list";
 import { ErrorState, SectionHeader } from "@/components/page-states";
 import { ProgressBar } from "@/components/progress-bar";
-import { JobStatusTag, Tag } from "@/components/tags";
+import { JobStatusTag, QcStatusTag, Tag, VideoAvailabilityTag } from "@/components/tags";
 import { requireAdmin } from "@/lib/auth";
-import { formatDateTime, shortId } from "@/lib/format";
+import {
+  formatDateTime,
+  formatDuration,
+  formatFileSize,
+  shortId,
+} from "@/lib/format";
 import {
   ELIGIBILITY_STATUS_META,
+  MEDIA_ASSET_TYPE_LABEL,
   PRODUCTION_MODE_LABEL,
   SCRIPT_STATUS_META,
   VISUAL_TYPE_LABEL,
 } from "@/lib/labels";
-import { getArticleAnalysis, getJobDetail, getScenes, getScripts } from "@/lib/queries";
+import {
+  getArticleAnalysis,
+  getGeneratedVideoForJob,
+  getJobAssets,
+  getJobDetail,
+  getJobLogs,
+  getScenes,
+  getScripts,
+} from "@/lib/queries";
+import type { JobStatus } from "@/lib/types";
 
-import { approveContentAction, regenerateStoryboardAction, rejectScriptAction } from "../../actions";
+import {
+  approveContentAction,
+  regenerateStoryboardAction,
+  regenerateVideoAction,
+  rejectScriptAction,
+} from "../../actions";
 
 export const metadata: Metadata = { title: "Detail job" };
+
+const REGENERATE_JOB_STATUSES: readonly JobStatus[] = ["completed", "failed", "cancelled"];
 
 const BUTTON_CLASS =
   "motion-safe-color inline-flex min-h-11 items-center justify-center rounded-[3px] border border-accent bg-accent px-4 py-2 text-sm font-semibold text-accent-ink hover:border-accent-strong hover:bg-accent-strong active:border-ink active:bg-ink active:text-paper";
 const QUIET_BUTTON_CLASS =
   "motion-safe-color inline-flex min-h-11 items-center justify-center rounded-[3px] border border-rule-strong bg-surface px-4 py-2 text-sm font-medium text-ink hover:border-ink active:border-accent active:text-accent";
+const TEXT_LINK_CLASS =
+  "motion-safe-color inline-flex min-h-11 items-center text-sm font-medium text-ink underline decoration-rule-strong underline-offset-4 hover:decoration-ink active:text-accent";
 
 function score(value: number | null): string {
   return value === null ? "belum ada" : value.toFixed(0);
@@ -48,20 +74,35 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
     notFound();
   }
 
-  const [analysisResult, scriptsResult, scenesResult] = await Promise.all([
+  const [
+    analysisResult,
+    scriptsResult,
+    scenesResult,
+    videoResult,
+    assetsResult,
+    logsResult,
+  ] = await Promise.all([
     getArticleAnalysis(supabase, job.article_id),
     getScripts(supabase, job.article_id),
     getScenes(supabase, job.id),
+    getGeneratedVideoForJob(supabase, job.id),
+    getJobAssets(supabase, job.id),
+    getJobLogs(supabase, job.id, 100),
   ]);
-  const loadError = [analysisResult, scriptsResult, scenesResult].find(
-    (result) => !result.ok,
-  );
+  const loadError = [
+    analysisResult,
+    scriptsResult,
+    scenesResult,
+    videoResult,
+    assetsResult,
+    logsResult,
+  ].find((result) => !result.ok);
   if (loadError && !loadError.ok) {
     return (
       <ErrorState
         title="Detail konten gagal dimuat"
         message={loadError.message}
-        hint="Pastikan migrasi Fase 3 sudah diterapkan."
+        hint="Pastikan migrasi Fase 4 sudah diterapkan."
         retryHref={`/antrean/${id}`}
       />
     );
@@ -69,8 +110,13 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
   const analysis = analysisResult.ok ? analysisResult.data : null;
   const scripts = scriptsResult.ok ? scriptsResult.data : [];
   const scenes = scenesResult.ok ? scenesResult.data : [];
+  const generatedVideo = videoResult.ok ? videoResult.data : null;
+  const assets = assetsResult.ok ? assetsResult.data : [];
+  const logs = logsResult.ok ? logsResult.data : [];
   const latestScript = scripts[0] ?? null;
   const awaitingReview = job.status === "awaiting_review";
+  const canRegenerate =
+    REGENERATE_JOB_STATUSES.includes(job.status) && latestScript?.status === "approved";
 
   return (
     <>
@@ -115,6 +161,116 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
         <p className="mt-3 max-w-3xl border-l-2 border-accent pl-3 text-sm break-words text-accent">
           <span className="font-medium">Galat terakhir:</span> {job.last_error}
         </p>
+      ) : null}
+
+      {generatedVideo ? (
+        <section aria-labelledby="video-hasil" className="mt-8">
+          <SectionHeader
+            id="video-hasil"
+            title="Video hasil"
+            action={
+              <Link href={`/video/${generatedVideo.id}`} className={TEXT_LINK_CLASS}>
+                Buka di library video
+              </Link>
+            }
+          />
+          <div className="mt-4 grid gap-4 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-6">
+            <div className="w-24 sm:w-full">
+              {generatedVideo.thumbnail_key ? (
+                <Image
+                  src={`/api/videos/${generatedVideo.id}/thumbnail`}
+                  alt=""
+                  width={108}
+                  height={192}
+                  unoptimized
+                  className="aspect-[9/16] w-full rounded-[3px] border border-rule bg-surface object-cover"
+                />
+              ) : (
+                <div className="flex aspect-[9/16] w-full items-center justify-center rounded-[3px] border border-rule bg-surface p-2 text-center text-xs leading-snug text-muted">
+                  Tanpa thumbnail
+                </div>
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <QcStatusTag status={generatedVideo.qc_status} />
+                <VideoAvailabilityTag video={generatedVideo} />
+                <span className="text-xs text-muted">
+                  {formatDuration(generatedVideo.duration_seconds)}
+                  {generatedVideo.width && generatedVideo.height
+                    ? ` · ${generatedVideo.width} × ${generatedVideo.height}`
+                    : ""}
+                  {" · "}
+                  {formatFileSize(generatedVideo.file_size_bytes)}
+                </span>
+              </div>
+              {generatedVideo.qc_status === "failed" ? (
+                <p className="mt-2 max-w-2xl border-l-2 border-accent pl-3 text-sm break-words text-accent">
+                  <span className="font-medium">QC gagal:</span>{" "}
+                  {generatedVideo.qc_details.summary ??
+                    generatedVideo.qc_details.failed_checks?.join(", ") ??
+                    "periksa detail QC di halaman video."}
+                </p>
+              ) : null}
+              <p className="mt-2 text-sm text-muted">
+                Dibuat {formatDateTime(generatedVideo.created_at)}
+                {generatedVideo.deleted_at
+                  ? ` · file dihapus retensi ${formatDateTime(generatedVideo.deleted_at)}`
+                  : ""}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Link href={`/video/${generatedVideo.id}`} className={TEXT_LINK_CLASS}>
+                  Detail video dan QC
+                </Link>
+                {!generatedVideo.deleted_at && generatedVideo.storage_key ? (
+                  <>
+                    <a
+                      href={`/api/videos/${generatedVideo.id}/file`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={TEXT_LINK_CLASS}
+                    >
+                      Tonton video
+                    </a>
+                    <a
+                      href={`/api/videos/${generatedVideo.id}/file?download=1`}
+                      className={TEXT_LINK_CLASS}
+                    >
+                      Unduh MP4
+                    </a>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {REGENERATE_JOB_STATUSES.includes(job.status) ? (
+        <section aria-labelledby="produksi-ulang" className="mt-8 border-y border-ink py-5">
+          <h2 id="produksi-ulang" className="font-serif text-2xl font-medium text-ink">
+            Produksi ulang video
+          </h2>
+          {canRegenerate ? (
+            <>
+              <p className="mt-1 max-w-2xl text-sm text-muted">
+                Jalankan ulang pipeline media dari tahap aset visual memakai script dan storyboard
+                yang sudah disetujui. Aset lama dihapus dan job kembali ke antrean produksi.
+              </p>
+              <form action={regenerateVideoAction} className="mt-3">
+                <input type="hidden" name="job_id" value={job.id} />
+                <button type="submit" className={QUIET_BUTTON_CLASS}>
+                  Produksi ulang video
+                </button>
+              </form>
+            </>
+          ) : (
+            <p className="mt-1 max-w-2xl text-sm text-muted">
+              Produksi ulang video membutuhkan script berstatus disetujui. Setujui script terlebih
+              dahulu atau buat ulang konten.
+            </p>
+          )}
+        </section>
       ) : null}
 
       {awaitingReview && latestScript ? (
@@ -274,11 +430,21 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
                     Scene {scene.scene_order}
                   </p>
                   <span className="text-xs text-muted">
-                    {Number(scene.duration_seconds).toFixed(1)} detik ·{" "}
+                    mulai{" "}
+                    {scene.start_seconds !== null && Number(scene.start_seconds) >= 0
+                      ? `${Number(scene.start_seconds).toFixed(2)} dtk`
+                      : "belum ada"}{" "}
+                    · {Number(scene.duration_seconds).toFixed(1)} detik ·{" "}
                     {VISUAL_TYPE_LABEL[scene.visual_type] ?? scene.visual_type} ·{" "}
-                    {scene.motion_preset ?? "tanpa gerak"} · {scene.transition ?? "cut"}
+                    {scene.motion_preset ?? "tanpa gerak"} · {scene.transition ?? "cut"} · status{" "}
+                    <span className="font-mono text-ink">{scene.generation_status}</span>
                   </span>
                 </div>
+                {scene.generation_error ? (
+                  <p className="mt-2 max-w-3xl border-l-2 border-accent pl-3 text-sm break-words text-accent">
+                    Galat aset: {scene.generation_error}
+                  </p>
+                ) : null}
                 <dl className="mt-2 max-w-3xl space-y-1 text-sm leading-relaxed">
                   <div>
                     <dt className="font-medium text-ink">Narasi</dt>
@@ -310,6 +476,60 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
               </li>
             ))}
           </ol>
+        )}
+      </section>
+
+      <section aria-labelledby="aset-media" className="mt-10">
+        <SectionHeader id="aset-media" title="Aset media" />
+        {assets.length === 0 ? (
+          <p className="mt-3 text-sm text-muted">Belum ada aset media untuk job ini.</p>
+        ) : (
+          <ul className="mt-2 divide-y divide-rule">
+            {assets.map((asset) => (
+              <li key={asset.id} className="py-4">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="font-medium text-ink">
+                    {MEDIA_ASSET_TYPE_LABEL[asset.type] ?? asset.type}
+                  </span>
+                  <span className="text-sm text-muted">
+                    {asset.provider ?? "internal"} · {asset.source} · status{" "}
+                    <span className="font-mono text-ink">{asset.status}</span>
+                  </span>
+                </div>
+                <p className="mt-1 text-sm text-muted">
+                  {asset.mime_type}
+                  {asset.width && asset.height ? ` · ${asset.width} × ${asset.height}` : ""}
+                  {asset.duration_seconds
+                    ? ` · ${Number(asset.duration_seconds).toFixed(1)} detik`
+                    : ""}
+                  {asset.size_bytes ? ` · ${formatFileSize(asset.size_bytes)}` : ""}
+                </p>
+                <details className="mt-1 text-sm">
+                  <summary className="inline-flex min-h-11 cursor-pointer items-center text-muted underline underline-offset-4 hover:text-ink">
+                    Lisensi dan metadata
+                  </summary>
+                  <pre className="mt-1 max-w-3xl overflow-x-auto text-xs text-muted">
+                    {JSON.stringify(
+                      { license: asset.license_info, metadata: asset.metadata },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </details>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section aria-labelledby="log-job" className="mt-10">
+        <SectionHeader id="log-job" title="Log job" />
+        {logs.length === 0 ? (
+          <p className="mt-3 text-sm text-muted">Belum ada log untuk job ini.</p>
+        ) : (
+          <div className="mt-3">
+            <LogList logs={logs} />
+          </div>
         )}
       </section>
     </>

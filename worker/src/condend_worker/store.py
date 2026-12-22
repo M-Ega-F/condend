@@ -413,6 +413,293 @@ class PostgresJobStore:
             )
             return cur.rowcount == 1
 
+    # -- Phase 4 media pipeline / library -------------------------------
+    def claim_next_render_job(
+        self, worker_id: str, lease_seconds: int, job_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "select * from public.claim_render_job(%s, %s, %s::uuid)",
+                (worker_id, lease_seconds, job_id),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_media_settings_row(self) -> dict[str, Any]:
+        keys = (
+            "ai",
+            "video",
+            "tts",
+            "subtitle",
+            "branding",
+            "music",
+            "motion",
+            "image_style",
+            "quota_limits",
+            "retention_days",
+            "concurrency",
+            "kill_switch",
+        )
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "select key, value from public.app_settings where key = any(%s)",
+                (list(keys),),
+            ).fetchall()
+        return {str(row["key"]): row["value"] for row in rows}
+
+    def get_media_asset(self, asset_id: str) -> dict[str, Any] | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "select * from public.media_assets where id = %s::uuid",
+                (asset_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_job_assets(self, job_id: str) -> list[dict[str, Any]]:
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                select * from public.media_assets
+                 where job_id = %s::uuid
+                   and deleted_at is null
+                 order by created_at asc
+                """,
+                (job_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def insert_media_asset(
+        self,
+        *,
+        job_id: str,
+        scene_id: str | None,
+        asset_type: str,
+        source: str,
+        storage_key: str,
+        mime_type: str | None,
+        size_bytes: int | None,
+        width: int | None = None,
+        height: int | None = None,
+        duration_seconds: float | None = None,
+        checksum: str | None = None,
+        license_info: Mapping[str, Any] | None = None,
+        provider: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        status: str = "ready",
+    ) -> dict[str, Any]:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                insert into public.media_assets
+                    (job_id, scene_id, type, source, storage_key, mime_type,
+                     size_bytes, width, height, duration_seconds, checksum,
+                     license_info, provider, metadata, status)
+                values (%s::uuid, %s::uuid, %s::public.media_asset_type,
+                        %s::public.media_asset_source, %s, %s, %s, %s, %s, %s,
+                        %s, %s::jsonb, %s, %s::jsonb, %s::public.media_asset_status)
+                returning *
+                """,
+                (
+                    job_id,
+                    scene_id,
+                    asset_type,
+                    source,
+                    storage_key,
+                    mime_type,
+                    size_bytes,
+                    width,
+                    height,
+                    duration_seconds,
+                    checksum,
+                    json.dumps(dict(license_info or {}), ensure_ascii=False),
+                    provider,
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    status,
+                ),
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def update_scene_asset(
+        self,
+        scene_id: str,
+        *,
+        asset_id: str | None,
+        generation_status: str,
+        generation_error: str | None = None,
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                update public.video_scenes
+                   set asset_id = %s::uuid,
+                       generation_status = %s::public.generation_status,
+                       generation_error = %s
+                 where id = %s::uuid
+                """,
+                (asset_id, generation_status, generation_error, scene_id),
+            )
+
+    def update_scene_timeline(self, job_id: str, slots: list[Mapping[str, Any]]) -> None:
+        with self._pool.connection() as conn, conn.transaction():
+            for slot in slots:
+                conn.execute(
+                    """
+                    update public.video_scenes
+                       set start_seconds = %s,
+                           duration_seconds = %s
+                     where id = %s::uuid
+                       and job_id = %s::uuid
+                    """,
+                    (
+                        slot["start_seconds"],
+                        slot["duration_seconds"],
+                        slot["scene_id"],
+                        job_id,
+                    ),
+                )
+
+    def get_daily_usage(self, provider: str | None, usage_type: str) -> float:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                select coalesce(sum(units), 0) as total
+                  from public.provider_usage
+                 where usage_type = %s
+                   and (%s::text is null or provider = %s)
+                   and recorded_at >= date_trunc('day', now())
+                """,
+                (usage_type, provider, provider),
+            ).fetchone()
+        return float(row["total"]) if row is not None else 0.0
+
+    def record_provider_usage(
+        self,
+        *,
+        provider: str,
+        usage_type: str,
+        units: float,
+        unit_label: str,
+        job_id: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        estimated_cost_usd: float = 0,
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                insert into public.provider_usage
+                    (provider, usage_type, units, unit_label, estimated_cost_usd,
+                     job_id, metadata)
+                values (%s, %s, %s, %s, %s, %s::uuid, %s::jsonb)
+                """,
+                (
+                    provider,
+                    usage_type,
+                    units,
+                    unit_label,
+                    estimated_cost_usd,
+                    job_id,
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                ),
+            )
+
+    def upsert_generated_video(
+        self,
+        *,
+        job_id: str,
+        article_id: str,
+        storage_key: str | None,
+        thumbnail_key: str | None,
+        subtitle_key: str | None,
+        duration_seconds: float | None,
+        width: int | None,
+        height: int | None,
+        fps: int | None,
+        file_size_bytes: int | None,
+        qc_status: str,
+        qc_details: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                insert into public.generated_videos
+                    (job_id, article_id, storage_key, thumbnail_key, subtitle_key,
+                     duration_seconds, width, height, fps, file_size_bytes,
+                     qc_status, qc_details)
+                values (%s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s::public.qc_status, %s::jsonb)
+                on conflict (job_id) do update set
+                    article_id = excluded.article_id,
+                    storage_key = excluded.storage_key,
+                    thumbnail_key = excluded.thumbnail_key,
+                    subtitle_key = excluded.subtitle_key,
+                    duration_seconds = excluded.duration_seconds,
+                    width = excluded.width,
+                    height = excluded.height,
+                    fps = excluded.fps,
+                    file_size_bytes = excluded.file_size_bytes,
+                    qc_status = excluded.qc_status,
+                    qc_details = excluded.qc_details,
+                    deleted_at = null,
+                    created_at = now()
+                returning *
+                """,
+                (
+                    job_id,
+                    article_id,
+                    storage_key,
+                    thumbnail_key,
+                    subtitle_key,
+                    duration_seconds,
+                    width,
+                    height,
+                    fps,
+                    file_size_bytes,
+                    qc_status,
+                    json.dumps(dict(qc_details or {}), ensure_ascii=False),
+                ),
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def get_generated_video(self, job_id: str) -> dict[str, Any] | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "select * from public.generated_videos where job_id = %s::uuid",
+                (job_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_videos_due_retention(self, retention_days: int) -> list[dict[str, Any]]:
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                select gv.*
+                  from public.generated_videos gv
+                 where gv.deleted_at is null
+                   and gv.storage_key is not null
+                   and (
+                     gv.published_at is not null
+                     or gv.created_at < now() - make_interval(days => %s)
+                   )
+                 order by gv.created_at asc
+                 limit 100
+                """,
+                (retention_days,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_generated_video_deleted(self, video_id: str) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                update public.generated_videos
+                   set deleted_at = now()
+                 where id = %s::uuid
+                   and deleted_at is null
+                """,
+                (video_id,),
+            )
+
     def enqueue_article_job(
         self, article_id: str, production_mode: str | None = None
     ) -> dict[str, Any]:

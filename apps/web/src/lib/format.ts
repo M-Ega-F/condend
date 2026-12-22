@@ -45,10 +45,41 @@ export function formatShortDate(date: Date = new Date()): string {
   return shortDateFormatter.format(date);
 }
 
+const fileSizeFormatter = new Intl.NumberFormat("id-ID", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
 export function formatCount(value: number): string {
   return countFormatter.format(value);
 }
 
 export function shortId(value: string): string {
   return value.slice(0, 8);
+}
+
+export function formatDuration(seconds: number | string | null | undefined): string {
+  if (seconds === null || seconds === undefined) {
+    return "belum ada";
+  }
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) {
+    return "belum ada";
+  }
+  const total = Math.round(value);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+export function formatFileSize(bytes: number | string | null | undefined): string {
+  if (bytes === null || bytes === undefined) {
+    return "belum ada";
+  }
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) {
+    return "belum ada";
+  }
+  const mb = value / (1024 * 1024);
+  return `${fileSizeFormatter.format(mb)} MB`;
 }

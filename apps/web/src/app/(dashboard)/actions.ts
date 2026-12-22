@@ -4,8 +4,11 @@ import { revalidatePath } from "next/cache";
 
 import type { ActionState } from "@/lib/action-state";
 import { requireAdmin } from "@/lib/auth";
+import type { JobStatus } from "@/lib/types";
 
-const DASHBOARD_PATHS = ["/", "/sumber", "/artikel", "/aktivitas"] as const;
+const DASHBOARD_PATHS = ["/", "/sumber", "/artikel", "/antrean", "/video", "/aktivitas"] as const;
+
+const REGENERATE_JOB_STATUSES: readonly JobStatus[] = ["completed", "failed", "cancelled"];
 
 function revalidateDashboard(): void {
   for (const path of DASHBOARD_PATHS) {
@@ -207,7 +210,8 @@ export async function approveContentAction(formData: FormData): Promise<void> {
     .update({
       status: "approved",
       current_stage: "approved",
-      progress: 100,
+      progress: 45,
+      last_error: null,
       lease_owner: null,
       lease_expires_at: null,
     })
@@ -275,6 +279,104 @@ export async function regenerateStoryboardAction(formData: FormData): Promise<vo
   if (job.error) {
     throw new Error(describeDbError(job.error.message));
   }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+export async function regenerateVideoAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const videoId = String(formData.get("video_id") ?? "").trim();
+  const formJobId = String(formData.get("job_id") ?? "").trim();
+
+  let jobId = formJobId || null;
+  if (videoId) {
+    const { data: videoRow, error: videoError } = await supabase
+      .from("generated_videos")
+      .select("job_id")
+      .eq("id", videoId)
+      .maybeSingle();
+    if (videoError) {
+      throw new Error(describeDbError(videoError.message));
+    }
+    if (!videoRow) {
+      throw new Error("Video tidak ditemukan.");
+    }
+    jobId = String((videoRow as { job_id: string }).job_id);
+  }
+  if (!jobId) {
+    return;
+  }
+
+  const { data: jobRow, error: jobLookupError } = await supabase
+    .from("video_jobs")
+    .select("id, article_id, status")
+    .eq("id", jobId)
+    .maybeSingle();
+  if (jobLookupError) {
+    throw new Error(describeDbError(jobLookupError.message));
+  }
+  if (!jobRow) {
+    throw new Error("Job produksi tidak ditemukan.");
+  }
+  const job = jobRow as { id: string; article_id: string; status: JobStatus };
+  if (!REGENERATE_JOB_STATUSES.includes(job.status)) {
+    throw new Error(
+      "Video hanya bisa diproduksi ulang setelah job selesai, gagal, atau dibatalkan.",
+    );
+  }
+
+  const { data: scriptRow, error: scriptError } = await supabase
+    .from("video_scripts")
+    .select("id, status")
+    .eq("article_id", job.article_id)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (scriptError) {
+    throw new Error(describeDbError(scriptError.message));
+  }
+  if (!scriptRow || (scriptRow as { status: string }).status !== "approved") {
+    throw new Error(
+      "Script belum disetujui. Buka detail job untuk menyetujui script sebelum produksi ulang.",
+    );
+  }
+
+  const assets = await supabase.from("media_assets").delete().eq("job_id", jobId);
+  if (assets.error) {
+    throw new Error(describeDbError(assets.error.message));
+  }
+  const scenes = await supabase
+    .from("video_scenes")
+    .update({
+      asset_id: null,
+      generation_status: "pending",
+      generation_error: null,
+      start_seconds: null,
+    })
+    .eq("job_id", jobId);
+  if (scenes.error) {
+    throw new Error(describeDbError(scenes.error.message));
+  }
+  const jobUpdate = await supabase
+    .from("video_jobs")
+    .update({
+      status: "approved",
+      current_stage: "approved",
+      progress: 45,
+      last_error: null,
+      lease_owner: null,
+      lease_expires_at: null,
+      completed_at: null,
+    })
+    .eq("id", jobId);
+  if (jobUpdate.error) {
+    throw new Error(describeDbError(jobUpdate.error.message));
+  }
+
+  if (videoId) {
+    revalidatePath(`/video/${videoId}`);
+  }
+  revalidatePath("/video");
   revalidatePath(`/antrean/${jobId}`);
   revalidateDashboard();
 }

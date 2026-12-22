@@ -7,6 +7,7 @@ import type {
   JobStatus,
   LogLevel,
   ProductionMode,
+  QcStatus,
   ScriptStatus,
   SourceHealth,
   VisualType,
@@ -167,4 +168,45 @@ export const VISUAL_TYPE_LABEL: Record<VisualType, string> = {
   ai_image: "Gambar AI",
   motion_graphic: "Motion graphic",
   manual_clip: "Klip manual",
+};
+
+export const QC_STATUS_META: Record<QcStatus, { label: string; tone: Tone }> = {
+  pending: { label: "Menunggu QC", tone: "neutral" },
+  passed: { label: "Lolos QC", tone: "done" },
+  failed: { label: "QC gagal", tone: "danger" },
+};
+
+export type VideoAvailability = "available" | "deleted";
+
+export const VIDEO_AVAILABILITY_META: Record<
+  VideoAvailability,
+  { label: string; tone: Tone }
+> = {
+  available: { label: "Tersedia di R2", tone: "done" },
+  deleted: { label: "Dihapus oleh retensi", tone: "neutral" },
+};
+
+export function videoAvailability(video: { deleted_at: string | null }): VideoAvailability {
+  return video.deleted_at ? "deleted" : "available";
+}
+
+export type VideoSort = "terbaru" | "terlama";
+
+export const VIDEO_SORT_OPTIONS: readonly { value: VideoSort; label: string }[] = [
+  { value: "terbaru", label: "Terbaru di atas" },
+  { value: "terlama", label: "Terlama di atas" },
+];
+
+export function parseVideoSort(value: string | null | undefined): VideoSort {
+  return value === "terlama" ? "terlama" : "terbaru";
+}
+
+export const MEDIA_ASSET_TYPE_LABEL: Record<string, string> = {
+  ai_image: "Gambar AI",
+  motion_graphic: "Motion graphic",
+  manual_clip: "Klip manual",
+  voiceover: "Voice-over",
+  subtitle: "Subtitle",
+  music: "Musik latar",
+  thumbnail: "Thumbnail",
 };

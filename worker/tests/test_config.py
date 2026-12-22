@@ -22,7 +22,9 @@ def test_defaults_are_safe_when_env_is_missing() -> None:
 def test_env_vars_are_read_and_list_is_json(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setenv("WORKER_ID", "nf-worker-1")
     monkeypatch.setenv("LOG_LEVEL", "debug")
-    monkeypatch.setenv("R2_ALLOWED_ORIGINS", '["https://app.example.com/", "http://localhost:3000"]')
+    monkeypatch.setenv(
+        "R2_ALLOWED_ORIGINS", '["https://app.example.com/", "http://localhost:3000"]'
+    )
 
     settings = Settings(_env_file=None)
 

@@ -43,7 +43,7 @@ export function DashboardFooter({ email }: { email: string | null }) {
   return (
     <footer className="mt-16 border-t border-ink">
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-1 px-5 py-5 text-sm text-muted sm:px-8">
-        <p>Condend, Fase 1-3: fondasi antrean, ingestion RSS, dan mesin konten AI.</p>
+        <p>Condend, Fase 1-4: antrean, ingestion RSS, mesin konten AI, dan pipeline media otomatis.</p>
         {email ? (
           <p className="min-w-0 break-all">
             Masuk sebagai <span className="text-ink">{email}</span>

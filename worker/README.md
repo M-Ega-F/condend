@@ -1,6 +1,6 @@
 # Condend Worker
 
-Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`. Fase 3 menambahkan mesin konten AI: analisis artikel dan eligibility, script berversi, storyboard tervalidasi, prompt berversi untuk Gemini, serta gerbang review admin.
+Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`. Fase 3 menambahkan mesin konten AI: analisis artikel dan eligibility, script berversi, storyboard tervalidasi, prompt berversi untuk Gemini, serta gerbang review admin. Fase 4 menambahkan pipeline media penuh: gambar AI + motion graphics, Edge TTS + subtitle, musik latar, komposisi ffmpeg, QC ffprobe, unggah ke R2, dan pembersihan retensi.
 
 Semua layanan berjalan di cloud. Tidak ada Supabase lokal atau server lokal yang dibutuhkan; Docker hanya dipakai untuk membangun image worker saat deploy.
 
@@ -9,18 +9,20 @@ Semua layanan berjalan di cloud. Tidak ada Supabase lokal atau server lokal yang
 ```
 worker/
 ├─ src/condend_worker/
-│  ├─ cli.py            # condend-worker serve | rss-poll | render | healthcheck | r2-setup
+│  ├─ cli.py            # condend-worker serve | rss-poll | render | retention-cleanup | healthcheck | r2-setup
 │  ├─ config.py         # Settings (pydantic-settings, env/.env)
 │  ├─ store.py          # PostgresJobStore + connection pool
-│  ├─ runner.py         # JobRunner (smoke handler Fase 1) + LeaseKeeper
-│  ├─ service.py        # WorkerService loop (serve / --once)
+│  ├─ storage.py        # ObjectStorage: LocalStorage / R2Storage (boto3)
+│  ├─ runner.py         # JobRunner + LeaseKeeper
+│  ├─ service.py        # WorkerService loop (serve / --once) + retensi berkala
 │  ├─ health.py         # GET /healthz, GET /readyz di $PORT
 │  ├─ ai/               # Fase 3: skema, prompt berversi, klien Gemini
 │  ├─ ingest/           # Fase 2: fetch SSRF-safe, feed, sitemap, dedupe, ekstraksi, runner, store
-│  ├─ pipeline/         # rss_poll.py, ai_content.py, enqueue.py, render.py (Fase 4)
-│  └─ ops/r2_setup.py   # buat bucket R2 + CORS + lifecycle
+│  ├─ media/            # Fase 4: gambar, TTS, subtitle, musik, motion graphics, composer, QC, probe
+│  ├─ ops/              # r2_setup.py, northflank.py (trigger job render)
+│  └─ pipeline/         # rss_poll.py, ai_content.py, enqueue.py, media.py, render.py, retention.py
 ├─ tests/               # unit test + integration test (opt-in ke DB cloud)
-├─ Dockerfile           # image python:3.12-slim + uv (non-root)
+├─ Dockerfile           # image python:3.12-slim + uv + ffmpeg/ffprobe + font (non-root)
 └─ .env.example
 ```
 
@@ -34,8 +36,16 @@ Salin `worker/.env.example` ke `worker/.env` (hanya untuk lokal) atau isi enviro
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` (untuk adapter REST/RPC fase berikutnya). |
 | `SUPABASE_SERVICE_ROLE_KEY` | Service role key, hanya disimpan di worker. Jangan pernah diekspos ke dashboard atau browser. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Kunci Gemini free tier dan nama model (default `gemini-2.5-flash`). `app_settings.ai.text_model` menimpa nama model saat runtime. |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (dipakai `r2-setup`, pipeline media mulai Fase 4). |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (dipakai `r2-setup`, unggah media Fase 4, dan pembersihan retensi). |
 | `R2_ALLOWED_ORIGINS` | JSON array origin dashboard, contoh `["https://condend.vercel.app"]`. Tanpa wildcard. |
+| `STORAGE_BACKEND`, `LOCAL_STORAGE_DIR` | `auto` (default; R2 bila semua `R2_*` terisi, selain itu folder lokal), `r2`, atau `local`. `LOCAL_STORAGE_DIR` default `.worker-media`, hanya untuk pengembangan/test. |
+| `CF_ACCOUNT_ID`, `CF_API_TOKEN` | Cloudflare Workers AI (FLUX.1 schnell) untuk gambar AI utama. Kosong = langsung fallback. |
+| `POLLINATIONS_BASE_URL`, `IMAGE_REQUEST_TIMEOUT_SECONDS` | Fallback gambar Pollinations (tanpa kunci) dan timeout request gambar (default 90 detik). |
+| `PIPER_EXECUTABLE`, `PIPER_MODEL_PATH` | Fallback TTS Piper opsional bila Edge TTS gagal atau kuota habis. |
+| `MUSIC_TRACK_URLS` | JSON array URL/path trek musik bebas royalti. Kosong atau gagal = bed ambient yang dibuat ffmpeg. `app_settings.music.tracks` juga dibaca. |
+| `RENDER_FONTS_DIR`, `RENDER_FONT_PATH`, `RENDER_TIMEOUT_SECONDS`, `RENDER_LEASE_SECONDS` | Font libass, timeout ffmpeg (default 1200 detik), dan lease job render (default 900 detik). |
+| `NORTHFLANK_API_BASE_URL`, `NORTHFLANK_API_TOKEN`, `NORTHFLANK_PROJECT_ID`, `NORTHFLANK_RENDER_JOB_ID` | Pemicu best-effort job render one-off di Northflank setelah media prep selesai. Kosong = tidak memicu (job tetap `rendering` menunggu `render` dijalankan). |
+| `RETENTION_CHECK_INTERVAL_SECONDS` | Interval sweep retensi pada worker always-on (default 3600 detik, `0` mematikan). |
 | `RSS_USER_AGENT`, `RSS_REQUEST_TIMEOUT_SECONDS`, `RSS_MAX_FEED_BYTES`, `RSS_MAX_ARTICLE_BYTES`, `RSS_MAX_REDIRECTS` | Batas fetch RSS/artikel: timeout default 20 detik, ukuran feed 5 MB, artikel 8 MB, maksimal 5 redirect. |
 | `RSS_NEAR_DUPLICATE_LOOKBACK_DAYS` | Jendela pembanding judul untuk flag near-duplicate (default 7 hari). |
 | `INGESTION_LEASE_SECONDS` | Lease run `ingestion_runs` yang diklaim worker (default 900 detik). |
@@ -66,7 +76,10 @@ uv run condend-worker rss-poll                 # polling harian: ambil maks 5 ar
 uv run condend-worker rss-poll --manual        # tandai run sebagai trigger manual
 uv run condend-worker rss-poll --historical --from 2026-12-15 --to 2026-12-16
 uv run condend-worker rss-poll --source-id <uuid>   # batasi ke satu sumber
-uv run condend-worker render                   # skeleton job render (Fase 4)
+uv run condend-worker render                   # proses job render/media yang menunggu (drain)
+uv run condend-worker render --once            # klaim & render maksimal 1 job lalu keluar
+uv run condend-worker retention-cleanup        # hapus video R2 yang melewati retention_days
+uv run condend-worker retention-cleanup --days 1
 uv run condend-worker healthcheck              # cek http://127.0.0.1:$PORT/healthz
 uv run condend-worker r2-setup --dry-run       # cetak rencana CORS + lifecycle tanpa memanggil R2
 ```
@@ -82,7 +95,7 @@ Integration test membuat data uji lalu rollback/cleanup; arahkan `CONDEND_INTEGR
 3. Resource: 0.5 vCPU / 1 GB, 1 replika. Build & deploy otomatis dari branch `main`.
 4. Tambahkan job:
    - `rss-poll`: command `condend-worker rss-poll`, cron harian `0 6 * * *` zona waktu Asia/Jakarta (06:00 WIB), resource 0.25 vCPU / 0.5 GB, secret group yang sama.
-   - `render`: command `condend-worker render`, one-off (dipicu worker pada Fase 4), 1 vCPU / 2 GB. Mulai Fase 4 image worker akan menyertakan `ffmpeg` dan `ffprobe`.
+   - `render`: command `condend-worker render`, one-off (dipicu worker pada Fase 4), 1 vCPU / 2 GB. Image worker Fase 4 sudah menyertakan `ffmpeg`, `ffprobe`, `libx264`, `libass`, dan font Liberation/DejaVu.
 5. Jalankan smoke test sekali: `condend-worker serve --once` dengan job dummy atau gunakan job uji di DB.
 
 `.github/workflows/deploy-worker.yml` memicu build dan deploy Northflank setelah CI lulus (butuh repository secrets `NORTHFLANK_API_TOKEN`, `NORTHFLANK_PROJECT_ID`, dan `NORTHFLANK_SERVICE_ID`). Workflow memanggil endpoint Start service build dengan body `{"branch":"main"}`, sehingga commit terbaru branch `main` langsung dibangun dan digulirkan ke service.
@@ -126,3 +139,17 @@ Perintah ini membuat bucket jika belum ada, memasang CORS (hanya origin dashboar
 - Mode `manual_clips` juga mengisi `prompt_pack` per scene untuk Fase 5.
 - Review admin di `/antrean/<job-id>`: setujui (job menjadi `approved`), buat ulang script (script ditolak, job kembali `queued`), atau buat ulang storyboard (scene dihapus, job kembali `queued`).
 - Prompt aktif ada di `src/condend_worker/ai/prompts/<versi>/`; lihat `prompts/README.md` di akar repo.
+
+## Pipeline media (Fase 4)
+
+Setelah script disetujui (atau auto-approve), worker always-on melanjutkan ke tahap media dalam run yang sama, lalu menyerahkan tahap render berat ke job one-off `render`:
+
+- `asset_generating` (progress 52): satu gambar AI per scene unik. Prompt didedupe sehingga scene serupa memakai aset yang sama (maksimal `min(6, scenes_max)` aset unik). Provider gambar: Cloudflare Workers AI FLUX schnell, fallback Pollinations. Setiap aset dan pemakaian kuota dicatat di `media_assets` dan `provider_usage`; kegagalan dicoba ulang lalu diganti provider. Scene `motion_graphic` dibuat lokal (template stat card, lower third, judul scene, kutipan) tanpa memanggil provider. Scene `manual_clip` ditolak dengan pesan jelas (milik Fase 5).
+- `audio_generating` (progress 72): Edge TTS per scene (fallback Piper bila dikonfigurasi/kuota habis), lalu timeline dihitung (jarak antar scene 0.45 detik, minimum 0.12 detik, padding ke durasi minimum, gagal bila melebihi batas 45-90 detik). SRT, ASS burn-in, voice-over gabungan, dan musik latar (dengan ducking) ditulis ke storage dengan kunci bersufiks uuid agar regenerasi tidak menimpa aset lama.
+- `rendering` (progress 88): lease dilepas dan job `render` dipicu (bila `NORTHFLANK_*` diisi). `condend-worker render` mengklaim job lewat `claim_render_job` (menghormati `app_settings.concurrency.render`, default 1, clamp 1-10), menyusun MP4 dengan ffmpeg (xfade antar scene, motion preset `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`ken_burns`/`parallax`, subtitle ASS, musik ducked), lalu `quality_check`.
+- QC (`media/qc.py`) memeriksa integritas file, resolusi/rasio 9:16, fps, codec/container/faststart/audio, durasi, ukuran, bitrate, audio bersuara, subtitle tersinkron, kelengkapan scene, sinkronisasi narasi, frame hitam/korup, dan spot check fakta script vs artikel. Rincian disimpan di `generated_videos.qc_details`; kegagalan menandai job gagal dengan pesan yang bisa ditindaklanjuti.
+- Bila lulus, video final, thumbnail, dan SRT diunggah ke R2 (`videos/{article_id}/{job_id}.mp4/.jpg/.srt`), baris `generated_videos` di-upsert, dan job selesai. Thumbnail tetap disimpan sebagai `media_assets`.
+- Retensi: worker always-on menjalankan sweep tiap `RETENTION_CHECK_INTERVAL_SECONDS`, dan `condend-worker retention-cleanup` bisa dijalankan manual. File video + SRT dihapus setelah `app_settings.retention_days` (default 3 hari) atau setelah publish; `deleted_at` diisi, thumbnail/metadata/script/storyboard/log tetap tersimpan.
+- Regenerasi dari dashboard (`Produksi ulang video`) menghapus `media_assets` job, mereset scene, dan mengembalikan job ke `approved` supaya pipeline media berjalan ulang.
+
+Konfigurasi media (gaya gambar, batas kuota, template branding, motion, musik, subtitle) dibaca dari `app_settings` (`ai`, `image_style`, `branding`, `motion`, `music`, `subtitle`, `video`, `quota_limits`) dan dapat ditimpa environment.

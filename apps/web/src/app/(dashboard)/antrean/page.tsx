@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "Antrean produksi" };
 const EMPTY_COPY: Record<QueueFilter, { title: string; body: string }> = {
   semua: {
     title: "Belum ada job produksi.",
-    body: "Job muncul di sini setelah artikel dinyatakan layak dan diantrekan. Di Fase 1, job bisa masuk lewat smoke test worker atau SQL.",
+    body: "Job muncul di sini setelah artikel dinyatakan layak dan diantrekan dari halaman Artikel, atau setelah worker menyelesaikan analisis otomatis.",
   },
   berjalan: {
     title: "Tidak ada job yang sedang berjalan.",

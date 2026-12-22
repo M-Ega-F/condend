@@ -140,10 +140,22 @@ class FakeStore:
         self.scripts: list[dict[str, Any]] = []
         self.scenes: list[dict[str, Any]] = []
         self.job_updates: list[tuple[str, str, int]] = []
+        self.job_status_calls: list[dict[str, Any]] = []
         self.failed_jobs: list[tuple[str, str]] = []
         self.article_statuses: list[str] = []
         self.approved_scripts: list[str] = []
         self.fail_stage = False
+
+        # Phase 4 media pipeline state
+        self.media_settings_row: dict[str, Any] = {"kill_switch": False}
+        self.media_assets: list[dict[str, Any]] = []
+        self.usage_records: list[dict[str, Any]] = []
+        self.generated_videos: list[dict[str, Any]] = []
+        self.retention_due_videos: list[dict[str, Any]] = []
+        self.render_jobs: list[dict[str, Any]] = []
+        self.render_claim_calls: list[tuple[str, int, str | None]] = []
+        self.deleted_video_ids: list[str] = []
+        self._asset_counter = 0
 
     # -- queue ----------------------------------------------------------
     def claim_next_job(self, worker_id: str, lease_seconds: int) -> dict[str, Any] | None:
@@ -245,10 +257,21 @@ class FakeStore:
                 script["status"] = "approved"
 
     def get_scenes(self, job_id: str) -> list[dict[str, Any]]:
-        return list(self.scenes)
+        return [dict(scene) for scene in self.scenes]
 
     def replace_scenes(self, job_id: str, scenes: list[dict[str, Any]]) -> None:
-        self.scenes = [dict(scene, id=str(uuid.uuid4())) for scene in scenes]
+        self.scenes = [
+            {
+                "id": str(uuid.uuid4()),
+                "job_id": job_id,
+                "asset_id": None,
+                "start_seconds": None,
+                "generation_status": "pending",
+                "generation_error": None,
+                **scene,
+            }
+            for scene in scenes
+        ]
 
     def delete_scenes(self, job_id: str) -> None:
         self.scenes = []
@@ -266,8 +289,222 @@ class FakeStore:
         if self.fail_stage:
             return False
         self.job_updates.append((status, stage, progress))
+        self.job_status_calls.append(
+            {
+                "job_id": job_id,
+                "worker_id": worker_id,
+                "status": status,
+                "stage": stage,
+                "progress": progress,
+                "release_lease": release_lease,
+            }
+        )
         return True
 
     def fail_job(self, job_id: str, worker_id: str, *, stage: str, error: str) -> bool:
         self.failed_jobs.append((stage, error))
         return True
+
+    # -- Phase 4 media pipeline / library -------------------------------
+    def claim_next_render_job(
+        self, worker_id: str, lease_seconds: int, job_id: str | None = None
+    ) -> dict[str, Any] | None:
+        self.render_claim_calls.append((worker_id, lease_seconds, job_id))
+        if not self.render_jobs:
+            return None
+        if job_id is not None:
+            for index, job in enumerate(self.render_jobs):
+                if str(job["id"]) == job_id:
+                    return self.render_jobs.pop(index)
+            return None
+        return self.render_jobs.pop(0)
+
+    def get_media_settings_row(self) -> dict[str, Any]:
+        return dict(self.media_settings_row)
+
+    def get_media_asset(self, asset_id: str) -> dict[str, Any] | None:
+        for asset in self.media_assets:
+            if str(asset["id"]) == str(asset_id):
+                return dict(asset)
+        return None
+
+    def get_job_assets(self, job_id: str) -> list[dict[str, Any]]:
+        return [
+            dict(asset)
+            for asset in self.media_assets
+            if str(asset["job_id"]) == str(job_id) and asset.get("deleted_at") is None
+        ]
+
+    def insert_media_asset(
+        self,
+        *,
+        job_id: str,
+        scene_id: str | None,
+        asset_type: str,
+        source: str,
+        storage_key: str,
+        mime_type: str | None,
+        size_bytes: int | None,
+        width: int | None = None,
+        height: int | None = None,
+        duration_seconds: float | None = None,
+        checksum: str | None = None,
+        license_info: dict[str, Any] | None = None,
+        provider: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        status: str = "ready",
+    ) -> dict[str, Any]:
+        if any(
+            asset["storage_key"] == storage_key and asset.get("deleted_at") is None
+            for asset in self.media_assets
+        ):
+            raise RuntimeError(f"duplicate storage_key: {storage_key}")
+        self._asset_counter += 1
+        asset = {
+            "id": str(uuid.uuid4()),
+            "job_id": job_id,
+            "scene_id": scene_id,
+            "type": asset_type,
+            "source": source,
+            "storage_key": storage_key,
+            "mime_type": mime_type,
+            "size_bytes": size_bytes,
+            "width": width,
+            "height": height,
+            "duration_seconds": duration_seconds,
+            "checksum": checksum,
+            "license_info": dict(license_info or {}),
+            "provider": provider,
+            "metadata": dict(metadata or {}),
+            "status": status,
+            "created_at": f"{self._asset_counter:09d}",
+            "deleted_at": None,
+        }
+        self.media_assets.append(asset)
+        return dict(asset)
+
+    def update_scene_asset(
+        self,
+        scene_id: str,
+        *,
+        asset_id: str | None,
+        generation_status: str,
+        generation_error: str | None = None,
+    ) -> None:
+        for scene in self.scenes:
+            if str(scene["id"]) == str(scene_id):
+                scene["asset_id"] = asset_id
+                scene["generation_status"] = generation_status
+                scene["generation_error"] = generation_error
+                return
+
+    def update_scene_timeline(self, job_id: str, slots: list[dict[str, Any]]) -> None:
+        by_id = {str(slot["scene_id"]): slot for slot in slots}
+        for scene in self.scenes:
+            slot = by_id.get(str(scene["id"]))
+            if slot is not None:
+                scene["start_seconds"] = slot["start_seconds"]
+                scene["duration_seconds"] = slot["duration_seconds"]
+
+    def get_daily_usage(self, provider: str | None, usage_type: str) -> float:
+        total = 0.0
+        for record in self.usage_records:
+            if record["usage_type"] != usage_type:
+                continue
+            if provider is not None and record["provider"] != provider:
+                continue
+            total += float(record["units"])
+        return total
+
+    def record_provider_usage(
+        self,
+        *,
+        provider: str,
+        usage_type: str,
+        units: float,
+        unit_label: str,
+        job_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        estimated_cost_usd: float = 0,
+    ) -> None:
+        self.usage_records.append(
+            {
+                "provider": provider,
+                "usage_type": usage_type,
+                "units": units,
+                "unit_label": unit_label,
+                "job_id": job_id,
+                "metadata": dict(metadata or {}),
+                "estimated_cost_usd": estimated_cost_usd,
+            }
+        )
+
+    def upsert_generated_video(self, **kwargs: Any) -> dict[str, Any]:
+        for video in self.generated_videos:
+            if video["job_id"] == kwargs["job_id"]:
+                video.update(kwargs)
+                video["deleted_at"] = None
+                return dict(video)
+        video = {
+            "id": str(uuid.uuid4()),
+            "created_at": f"video-{len(self.generated_videos) + 1:04d}",
+            "published_at": None,
+            "deleted_at": None,
+            **kwargs,
+        }
+        self.generated_videos.append(video)
+        return dict(video)
+
+    def get_generated_video(self, job_id: str) -> dict[str, Any] | None:
+        for video in self.generated_videos:
+            if video["job_id"] == job_id:
+                return dict(video)
+        return None
+
+    def list_videos_due_retention(self, retention_days: int) -> list[dict[str, Any]]:
+        return [
+            dict(video) for video in self.retention_due_videos if video.get("deleted_at") is None
+        ]
+
+    def mark_generated_video_deleted(self, video_id: str) -> None:
+        self.deleted_video_ids.append(video_id)
+        for video in self.generated_videos:
+            if str(video["id"]) == str(video_id):
+                video["deleted_at"] = "deleted"
+        for video in self.retention_due_videos:
+            if str(video["id"]) == str(video_id):
+                video["deleted_at"] = "deleted"
+
+
+class FakeMediaPipeline:
+    """MediaPipeline double for JobRunner tests."""
+
+    def __init__(
+        self,
+        *,
+        result: dict[str, Any] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.result = result or {"assets": {}, "audio": {}}
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def prepare(
+        self,
+        *,
+        job_id: str,
+        article: dict[str, Any],
+        script: dict[str, Any] | None,
+        seed_salt: str = "",
+    ) -> dict[str, Any]:
+        self.calls.append(
+            {
+                "job_id": job_id,
+                "article_id": article.get("id"),
+                "script_id": script.get("id") if script else None,
+                "seed_salt": seed_salt,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.result

@@ -4,7 +4,10 @@ import {
   INGESTION_RUN_STATUS_META,
   JOB_STATUS_META,
   LOG_LEVEL_META,
+  QC_STATUS_META,
   SOURCE_HEALTH_META,
+  VIDEO_AVAILABILITY_META,
+  videoAvailability,
   type Tone,
 } from "@/lib/labels";
 import type {
@@ -13,6 +16,7 @@ import type {
   IngestionRunStatus,
   JobStatus,
   LogLevel,
+  QcStatus,
   SourceHealth,
 } from "@/lib/types";
 
@@ -68,5 +72,15 @@ export function ExtractionStatusTag({ status }: { status: ExtractionStatus }) {
 
 export function IngestionRunStatusTag({ status }: { status: IngestionRunStatus }) {
   const meta = INGESTION_RUN_STATUS_META[status] ?? { label: status, tone: "neutral" as const };
+  return <Tag label={meta.label} tone={meta.tone} />;
+}
+
+export function QcStatusTag({ status }: { status: QcStatus }) {
+  const meta = QC_STATUS_META[status] ?? { label: status, tone: "neutral" as const };
+  return <Tag label={meta.label} tone={meta.tone} />;
+}
+
+export function VideoAvailabilityTag({ video }: { video: { deleted_at: string | null } }) {
+  const meta = VIDEO_AVAILABILITY_META[videoAvailability(video)];
   return <Tag label={meta.label} tone={meta.tone} />;
 }

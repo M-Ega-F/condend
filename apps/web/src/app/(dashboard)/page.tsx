@@ -50,13 +50,13 @@ function buildHeadline(
   if (counts.articles === 0 && counts.activeSources === 0) {
     return {
       headline: "Meja produksi masih kosong.",
-      lead: "Belum ada sumber RSS maupun artikel. Fase 2 akan mulai mengambil artikel dari feed yang Anda daftarkan.",
+      lead: "Belum ada sumber RSS maupun artikel. Daftarkan feed di halaman Sumber agar artikel masuk dan antrean produksi terisi.",
     };
   }
 
   return {
     headline: "Tidak ada job di antrean.",
-    lead: `${formatCount(counts.articles)} artikel tersimpan dan ${formatCount(counts.activeSources)} sumber RSS aktif. Job produksi akan muncul setelah artikel dinyatakan layak di Fase 2 dan 3.`,
+    lead: `${formatCount(counts.articles)} artikel tersimpan dan ${formatCount(counts.activeSources)} sumber RSS aktif. Job produksi akan muncul setelah artikel dinyatakan layak dan diantrekan.`,
   };
 }
 
@@ -206,9 +206,10 @@ export default async function OverviewPage() {
         </h2>
         <p className="mt-2 max-w-3xl">
           Yang sudah aktif: login admin, antrean job dengan lease, log aktivitas, pengambilan RSS
-          dengan batas harian, impor historis, dan utilitas bucket R2. Mesin AI (Fase 3), produksi
-          otomatis (Fase 4), klip manual (Fase 5), serta kuota dan halaman lanjutan (Fase 6) belum
-          dibangun.
+          dengan batas harian, impor historis, mesin konten AI (analisis, script, storyboard,
+          review), serta pipeline media otomatis (gambar AI dan motion graphic, Edge TTS, subtitle,
+          musik latar, render ffmpeg, QC, upload R2, library video, dan retensi). Klip manual (Fase
+          5) serta kuota dan halaman lanjutan (Fase 6) belum dibangun.
         </p>
       </section>
     </>

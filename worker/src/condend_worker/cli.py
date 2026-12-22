@@ -24,7 +24,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--once", action="store_true", help="Claim and process at most one job, then exit"
     )
 
-    sub.add_parser("render", help="Run the one-off render job (skeleton until Phase 4)")
+    render_cmd = sub.add_parser(
+        "render", help="Run the one-off render job (compose, QC, upload to library)"
+    )
+    render_cmd.add_argument(
+        "--once", action="store_true", help="Claim and process at most one render job, then exit"
+    )
+
+    retention_cmd = sub.add_parser(
+        "retention-cleanup", help="Delete expired final videos from storage (keeps metadata)"
+    )
+    retention_cmd.add_argument(
+        "--days", type=int, default=None, help="Override app_settings.retention_days"
+    )
 
     rss_cmd = sub.add_parser("rss-poll", help="Poll RSS sources or import historical articles")
     rss_cmd.add_argument("--manual", action="store_true", help="Record the run as a manual trigger")
@@ -119,7 +131,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "render":
         from condend_worker.pipeline import render
 
-        return render.run(settings)
+        return render.run(settings, once=args.once)
+
+    if args.command == "retention-cleanup":
+        import json
+
+        from condend_worker.pipeline.retention import run_retention_cleanup
+        from condend_worker.storage import build_storage
+        from condend_worker.store import PostgresJobStore, create_pool
+
+        pool = create_pool(settings)
+        try:
+            store = PostgresJobStore(pool)
+            storage = build_storage(settings)
+            result = run_retention_cleanup(store, storage, retention_days=args.days, limit=500)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if not result["errors"] else 1
+        finally:
+            pool.close()
 
     return 2
 

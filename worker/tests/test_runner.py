@@ -6,8 +6,9 @@ from typing import Any
 from condend_worker.ai.gemini import StructuredGenerator
 from condend_worker.ai.schemas import AnalysisResult
 from condend_worker.config import Settings
+from condend_worker.pipeline.media import MediaPipelineError, StageLeaseLostError
 from condend_worker.runner import JobRunner
-from tests.fakes import FakeGenerator, FakeStore, default_analysis
+from tests.fakes import FakeGenerator, FakeMediaPipeline, FakeStore, default_analysis
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -29,7 +30,11 @@ def make_job(article_id: str) -> dict[str, Any]:
     }
 
 
-def make_runner(store: FakeStore, generator: StructuredGenerator | None = None) -> JobRunner:
+def make_runner(
+    store: FakeStore,
+    generator: StructuredGenerator | None = None,
+    media_pipeline: FakeMediaPipeline | None = None,
+) -> JobRunner:
     return JobRunner(
         store,
         worker_id="worker-test",
@@ -37,6 +42,7 @@ def make_runner(store: FakeStore, generator: StructuredGenerator | None = None) 
         heartbeat_interval_seconds=60,
         settings=make_settings(),
         generator=generator or FakeGenerator(),
+        media_pipeline=media_pipeline,  # type: ignore[arg-type]
     )
 
 
@@ -138,11 +144,63 @@ def test_second_invalid_output_fails_job() -> None:
 def test_auto_approval_when_review_is_disabled() -> None:
     store = FakeStore()
     store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline()
 
-    assert make_runner(store).process(make_job(store.article["id"])) is True  # type: ignore[index]
+    assert make_runner(store, media_pipeline=media).process(make_job(store.article["id"])) is True  # type: ignore[index]
 
     assert store.approved_scripts == [store.scripts[0]["id"]]
-    assert store.job_updates[-1] == ("approved", "approved", 100)
+    assert [update[1] for update in store.job_updates][-1] == "rendering"
+    assert store.job_updates[-1] == ("rendering", "rendering", 88)
+    assert store.job_status_calls[-1]["release_lease"] is True
+    assert len(media.calls) == 1
+    assert media.calls[0]["script_id"] == store.scripts[0]["id"]
+    assert any("render" in str(log.get("message", "")).lower() for log in store.logs)
+
+
+def test_approved_job_resumes_media_stages_without_content_generation() -> None:
+    store = FakeStore()
+    script = {
+        "id": str(uuid.uuid4()),
+        "article_id": store.article["id"],  # type: ignore[index]
+        "status": "approved",
+        "full_text": "Narasi lengkap.",
+    }
+    store.scripts = [script]
+    media = FakeMediaPipeline()
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["status"] = "approved"
+
+    assert make_runner(store, media_pipeline=media).process(job) is True
+
+    assert [update[1] for update in store.job_updates] == ["rendering"]
+    assert store.job_status_calls[0]["release_lease"] is True
+    assert all(log["stage"] == "rendering" for log in store.logs)
+    assert len(media.calls) == 1
+    assert media.calls[0]["script_id"] == script["id"]
+
+
+def test_media_pipeline_error_marks_job_failed_with_stage() -> None:
+    store = FakeStore()
+    store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline(error=MediaPipelineError("audio_generating", "TTS rusak"))
+
+    result = make_runner(store, media_pipeline=media).process(make_job(store.article["id"]))  # type: ignore[index]
+
+    assert result is False
+    assert store.failed_jobs == [("audio_generating", "TTS rusak")]
+    assert store.logs[-1]["stage"] == "audio_generating"
+    assert store.logs[-1]["level"] == "error"
+
+
+def test_media_stage_lease_lost_returns_false_without_failing_job() -> None:
+    store = FakeStore()
+    store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline(error=StageLeaseLostError("lease hilang"))
+
+    assert make_runner(store, media_pipeline=media).process(make_job(store.article["id"])) is False  # type: ignore[index]
+
+    assert store.failed_jobs == []
+    assert store.job_updates[-1][0] == "approved"
 
 
 def test_missing_gemini_key_fails_job() -> None:
