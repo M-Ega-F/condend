@@ -11,7 +11,7 @@ export type R2Config = {
   bucketName: string;
 };
 
-export type PresignMethod = "GET" | "PUT" | "DELETE";
+export type PresignMethod = "GET" | "HEAD" | "PUT" | "DELETE";
 
 export type PresignOptions = {
   expiresInSeconds?: number;

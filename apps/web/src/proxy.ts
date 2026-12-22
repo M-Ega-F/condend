@@ -16,6 +16,11 @@ function redirectWithCookies(target: URL, sessionResponse: NextResponse): NextRe
 }
 
 export async function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  // Public API handlers perform Bearer authentication; Swagger contains no credentials.
+  if (path.startsWith("/api/v1/") || path === "/api-docs" || path.startsWith("/api-docs/")) {
+    return NextResponse.next();
+  }
   const env = getSupabaseEnv();
   if (!env) {
     return NextResponse.next();

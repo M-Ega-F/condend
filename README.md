@@ -1,5 +1,8 @@
 # Condend
 
+Panduan API tersedia di [API Publik Condend](docs/public-api.md), dengan Swagger di
+`/api-docs` dan pengelolaan key di `/developer`.
+
 Otomasi RSS ke video vertikal 9:16 yang berjalan sepenuhnya di cloud dengan layanan free tier. Artikel dari feed RSS diolah menjadi analisis, script, storyboard, gambar AI, suara, subtitle, lalu dirender menjadi MP4 1080x1920 di worker Python.
 
 Status saat ini: **Fase 1 sampai Fase 6 selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, polling RSS nyata, impor historis, pipeline AI dengan generator tiruan, pipeline media + render MP4 nyata dengan provider tiruan, mode semi auto dengan klip manual, retry/backoff, kuota, kill switch, dashboard lengkap, library video). Provisioning cloud belum dijalankan penuh karena menunggu kredensial milik Anda; ikuti urutan di bawah.

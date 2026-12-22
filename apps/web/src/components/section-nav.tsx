@@ -13,6 +13,7 @@ const LINKS = [
   { href: "/aktivitas", label: "Aktivitas" },
   { href: "/pengaturan", label: "Pengaturan" },
   { href: "/biaya", label: "Biaya" },
+  { href: "/developer", label: "Developer API" },
 ] as const;
 
 export function SectionNav() {

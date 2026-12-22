@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { Brand, DoubleRule } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -68,6 +69,10 @@ export default async function LoginPage({
             </ol>
           </section>
         )}
+        <p className="mt-6 text-sm">
+          <Link className="underline" href="/login?next=/developer">Masuk ke Developer API</Link>
+          {" · "}<Link className="underline" href="/api-docs">Dokumentasi API</Link>
+        </p>
       </main>
     </div>
   );

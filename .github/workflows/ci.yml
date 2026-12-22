@@ -45,6 +45,9 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Test public API validation
+        run: pnpm test:api
+
       - name: Build
         run: pnpm build
         env:
