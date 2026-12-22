@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 
     openwa_base_url: str | None = None
     openwa_api_key: str | None = None
+    openwa_session_name: str | None = None
     openwa_session_id: str | None = None
     openwa_webhook_secret: str | None = None
 

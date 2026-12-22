@@ -203,9 +203,14 @@ Terapkan migrasi `20261222090008_whatsapp_r2_automation.sql` sebelum menjalankan
 
 ## OpenWA
 
-Atur `OPENWA_BASE_URL`, `OPENWA_API_KEY`, `OPENWA_SESSION_ID`, dan `OPENWA_WEBHOOK_SECRET` pada worker yang berjalan terus. Gunakan alamat HTTPS untuk gateway remote dan secret acak minimal 32 karakter. Hubungkan sesi WhatsApp di OpenWA terlebih dahulu.
+Atur `OPENWA_BASE_URL`, `OPENWA_API_KEY`, dan `OPENWA_WEBHOOK_SECRET` pada worker yang berjalan terus. Gunakan alamat HTTPS untuk gateway remote dan secret acak minimal 32 karakter. Hubungkan sesi WhatsApp di OpenWA terlebih dahulu.
 
-Daftarkan webhook OpenWA untuk event `message.received` ke `https://HOST-WORKER/webhooks/openwa` dengan secret yang sama. Endpoint ini disediakan oleh server health worker, sehingga host worker harus dapat diakses OpenWA melalui HTTPS. Aktifkan WhatsApp di dashboard setelah konfigurasi siap.
+Worker mencari ID sesi melalui API key dan menyimpan hasilnya selama 60 detik. Jika hanya ada satu
+sesi berstatus `ready`, nama sesi tidak perlu diisi. Jika ada beberapa sesi, set
+`OPENWA_SESSION_NAME` ke nama unik yang tetap saat sesi dibuat ulang. `OPENWA_SESSION_ID` lama
+masih dapat digunakan untuk memilih di antara beberapa sesi tanpa nama, tetapi tidak wajib.
+
+Daftarkan webhook OpenWA untuk event `message.received` ke `https://HOST-WORKER/webhooks/openwa` dengan secret yang sama. Endpoint ini disediakan oleh server health worker, sehingga host worker harus dapat diakses OpenWA melalui HTTPS. Webhook perlu didaftarkan kembali jika sesi lama dihapus dan dibuat ulang. Aktifkan WhatsApp di dashboard setelah konfigurasi siap.
 
 Notifikasi dikirim saat script menunggu review, video selesai, atau job gagal. Untuk menyetujui, balas `APPROVE <kode>` sesuai pesan. Kode berlaku 24 jam dan terikat pada nomor serta versi script. Perubahan script membuat kode lama tidak berlaku. Pengiriman yang gagal dicoba ulang hingga delapan kali.
 

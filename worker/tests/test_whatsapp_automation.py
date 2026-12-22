@@ -6,13 +6,76 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 from uuid import uuid4
 
+import pytest
+
 from condend_worker.config import Settings
 from condend_worker.net import HttpResponse
-from condend_worker.whatsapp import WhatsAppBridge, approval_message, verify_signature
+from condend_worker.whatsapp import (
+    SessionResolutionError,
+    WhatsAppBridge,
+    approval_message,
+    verify_signature,
+)
 
 SECRET = "a" * 32
 SESSION = str(uuid4())
 TOKEN = str(uuid4())
+
+
+def test_session_lookup_tracks_recreated_session(monkeypatch):
+    replacement = str(uuid4())
+    replies = [
+        [{"id": SESSION, "name": "condend", "status": "ready"}],
+        [{"id": replacement, "name": "condend", "status": "ready"}],
+    ]
+    request = Mock(side_effect=lambda *args, **kwargs: HttpResponse(
+        200, {}, json.dumps(replies.pop(0)).encode()
+    ))
+    monkeypatch.setattr("condend_worker.whatsapp.http_request", request)
+    settings = Settings(
+        _env_file=None, openwa_base_url="https://openwa.example",
+        openwa_api_key="key", openwa_session_name="condend", openwa_webhook_secret=SECRET,
+    )
+    bridge = WhatsAppBridge(settings, Mock())
+    assert bridge.configured()
+    assert bridge.resolve_session() == SESSION
+    assert bridge.resolve_session() == SESSION
+    assert request.call_count == 1
+    assert bridge.resolve_session(refresh=True) == replacement
+    assert "name=condend" in request.call_args.args[1]
+    assert request.call_args.kwargs["headers"] == {"X-API-Key": "key"}
+
+
+def test_session_lookup_refuses_ambiguity_and_selects_singleton(monkeypatch):
+    sessions = [
+        {"id": SESSION, "status": "ready"},
+        {"id": str(uuid4()), "status": "ready"},
+    ]
+    request = Mock(return_value=HttpResponse(200, {}, json.dumps(sessions).encode()))
+    monkeypatch.setattr("condend_worker.whatsapp.http_request", request)
+    settings = Settings(
+        _env_file=None, openwa_base_url="https://openwa.example",
+        openwa_api_key="key", openwa_webhook_secret=SECRET,
+    )
+    bridge = WhatsAppBridge(settings, Mock())
+    with pytest.raises(SessionResolutionError, match="Multiple"):
+        bridge.resolve_session()
+    request.return_value = HttpResponse(200, {}, json.dumps(sessions[:1]).encode())
+    assert bridge.resolve_session() == SESSION
+
+
+def test_webhook_refreshes_session_on_rotation():
+    settings = Settings(
+        _env_file=None, openwa_base_url="https://openwa.example",
+        openwa_api_key="key", openwa_webhook_secret=SECRET,
+    )
+    bridge = WhatsAppBridge(settings, Mock())
+    bridge.resolve_session = Mock(side_effect=[str(uuid4()), SESSION])
+    bridge._approve = Mock(return_value=True)
+    body = json.dumps(delivery()).encode()
+    assert bridge.webhook(body, signed(body)) == 200
+    bridge._approve.assert_called_once_with("628123456789", TOKEN, "message-1")
+    assert bridge.resolve_session.call_args.kwargs == {"refresh": True}
 
 
 def delivery():
@@ -53,6 +116,7 @@ def test_webhook_rejects_forgery_before_database():
     )
     pool = Mock()
     bridge = WhatsAppBridge(settings, pool)
+    bridge.resolve_session = Mock(return_value=SESSION)
     body = json.dumps(delivery()).encode()
     assert bridge.webhook(body, "sha256=bad") == 401
     pool.connection.assert_not_called()
@@ -132,7 +196,9 @@ def test_dispatch_sends_script_and_records_result(monkeypatch):
         _env_file=None, openwa_base_url="https://openwa.example",
         openwa_api_key="key", openwa_session_id=SESSION, openwa_webhook_secret=SECRET,
     )
-    WhatsAppBridge(settings, pool).dispatch()
+    bridge = WhatsAppBridge(settings, pool)
+    bridge.resolve_session = Mock(return_value=SESSION)
+    bridge.dispatch()
     assert "Isi script." in send.call_args.kwargs["data"]["text"]
     assert f"APPROVE {TOKEN}" in send.call_args.kwargs["data"]["text"]
     assert "sent_at = now()" in conn.execute.call_args.args[0]

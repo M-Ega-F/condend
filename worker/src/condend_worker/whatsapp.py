@@ -6,8 +6,9 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 from condend_worker.config import Settings
@@ -17,6 +18,10 @@ logger = logging.getLogger(__name__)
 NUMBER = re.compile(r"^[1-9][0-9]{7,14}$")
 CHAT = re.compile(r"^([1-9][0-9]{7,14})@c\.us$")
 APPROVE = re.compile(r"^APPROVE ([0-9a-fA-F-]{36})$")
+
+
+class SessionResolutionError(RuntimeError):
+    """OpenWA session could not be safely selected."""
 
 
 def verify_signature(body: bytes, signature: str, secret: str) -> bool:
@@ -55,14 +60,93 @@ class WhatsAppBridge:
     def __init__(self, settings: Settings, pool: Any) -> None:
         self.settings = settings
         self.pool = pool
+        self._session_lock = threading.Lock()
+        self._session_id: str | None = None
+        self._session_expires = 0.0
 
     def configured(self) -> bool:
         return bool(
             self.settings.openwa_base_url
             and self.settings.openwa_api_key
-            and self.settings.openwa_session_id
             and len(self.settings.openwa_webhook_secret or "") >= 32
         )
+
+    def base_url(self) -> str:
+        base = (self.settings.openwa_base_url or "").rstrip("/")
+        try:
+            parsed = urlsplit(base)
+            valid = (
+                parsed.hostname and not parsed.username and not parsed.password
+                and not parsed.query and not parsed.fragment
+                and (parsed.scheme == "https" or (
+                    parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}
+                ))
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SessionResolutionError(
+                "OpenWA base URL must use HTTPS (HTTP allowed for localhost)"
+            )
+        return base
+
+    def resolve_session(self, *, refresh: bool = False) -> str:
+        """Select a ready session visible to this API key, caching it briefly."""
+        with self._session_lock:
+            if not refresh and self._session_id and time.monotonic() < self._session_expires:
+                return self._session_id
+            self._session_id = None
+            self._session_expires = 0.0
+            base = self.base_url()
+            name = self.settings.openwa_session_name
+            sessions: set[str] = set()
+            for offset in range(0, 10000, 1000):
+                params: dict[str, str | int] = {"limit": 1000, "offset": offset}
+                if name:
+                    params["name"] = name
+                try:
+                    response = http_request(
+                        "GET", f"{base}/api/sessions?{urlencode(params)}",
+                        headers={"X-API-Key": self.settings.openwa_api_key or ""},
+                        timeout=15, max_bytes=4 * 1024 * 1024,
+                    )
+                    if not 200 <= response.status < 300:
+                        raise SessionResolutionError(f"OpenWA session list HTTP {response.status}")
+                    items = json.loads(response.body)
+                except SessionResolutionError:
+                    raise
+                except Exception as exc:
+                    raise SessionResolutionError(
+                        f"OpenWA session lookup failed ({type(exc).__name__})"
+                    ) from exc
+                if not isinstance(items, list):
+                    raise SessionResolutionError("Invalid OpenWA session list")
+                for item in items:
+                    if not isinstance(item, dict) or item.get("status") != "ready":
+                        continue
+                    if name and item.get("name") != name:
+                        continue
+                    try:
+                        sessions.add(str(UUID(str(item.get("id", "")))))
+                    except ValueError:
+                        continue
+                if len(items) < 1000:
+                    break
+            else:
+                raise SessionResolutionError("OpenWA session list exceeds lookup limit")
+            if len(sessions) == 1:
+                selected = next(iter(sessions))
+            elif not name and self.settings.openwa_session_id in sessions:
+                selected = self.settings.openwa_session_id
+            elif not sessions:
+                raise SessionResolutionError("No ready OpenWA session found")
+            else:
+                raise SessionResolutionError(
+                    "Multiple ready OpenWA sessions; set OPENWA_SESSION_NAME"
+                )
+            self._session_id = selected
+            self._session_expires = time.monotonic() + 60
+            return selected
 
     def webhook(self, body: bytes, signature: str) -> int:
         if not self.configured():
@@ -73,7 +157,16 @@ class WhatsAppBridge:
             payload = json.loads(body)
         except (ValueError, UnicodeDecodeError):
             return 400
-        message = approval_message(payload, self.settings.openwa_session_id or "")
+        if not isinstance(payload, dict) or payload.get("event") != "message.received":
+            return 200
+        try:
+            session = self.resolve_session()
+            if payload.get("sessionId") != session:
+                session = self.resolve_session(refresh=True)
+        except SessionResolutionError as exc:
+            logger.warning("%s", exc)
+            return 503
+        message = approval_message(payload, session)
         if message is None:
             return 200
         recipient, token, key = message
@@ -167,21 +260,11 @@ class WhatsAppBridge:
     def dispatch(self, stop: threading.Event | None = None) -> None:
         if not self.configured():
             return
-        base = (self.settings.openwa_base_url or "").rstrip("/")
-        parsed = urlsplit(base)
-        if (
-            not parsed.hostname or parsed.username or parsed.password
-            or parsed.query or parsed.fragment
-            or (parsed.scheme != "https" and not (
-                parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}
-            ))
-        ):
-            logger.error("OpenWA base URL must use HTTPS (HTTP allowed for localhost)")
-            return
         try:
-            session = str(UUID(self.settings.openwa_session_id or ""))
-        except ValueError:
-            logger.error("OpenWA session ID must be a UUID")
+            base = self.base_url()
+            session = self.resolve_session()
+        except SessionResolutionError as exc:
+            logger.warning("%s", exc)
             return
         with self.pool.connection() as conn, conn.transaction():
             # Cancel queued messages for numbers removed from the allowlist.
@@ -257,6 +340,9 @@ class WhatsAppBridge:
                 )
                 if not 200 <= response.status < 300:
                     error = f"OpenWA HTTP {response.status}"
+                    if response.status in {404, 409}:
+                        with self._session_lock:
+                            self._session_expires = 0.0
             except Exception as exc:
                 error = f"OpenWA request failed ({type(exc).__name__})"
             with self.pool.connection() as conn:
