@@ -7,6 +7,7 @@ import { createServerSupabase } from "./supabase/server";
 export type AdminContext = {
   supabase: SupabaseClient;
   email: string | null;
+  userId: string | null;
 };
 
 export const requireAdmin = cache(async (): Promise<AdminContext> => {
@@ -29,5 +30,6 @@ export const requireAdmin = cache(async (): Promise<AdminContext> => {
   }
 
   const email = typeof claimsData.claims.email === "string" ? claimsData.claims.email : null;
-  return { supabase, email };
+  const userId = typeof claimsData.claims.sub === "string" ? claimsData.claims.sub : null;
+  return { supabase, email, userId };
 });

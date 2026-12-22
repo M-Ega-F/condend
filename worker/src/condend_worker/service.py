@@ -3,11 +3,14 @@ from __future__ import annotations
 import logging
 import signal
 import threading
+from collections.abc import Callable
 from types import FrameType
 
 from condend_worker.config import Settings
 from condend_worker.db import JobStore
 from condend_worker.health import HealthServer
+from condend_worker.ingest.runner import run_queued
+from condend_worker.ingest.store import PostgresIngestionStore
 from condend_worker.runner import JobRunner
 from condend_worker.store import PostgresJobStore, create_pool
 
@@ -23,9 +26,11 @@ class WorkerService:
         store: JobStore,
         *,
         start_health_server: bool = True,
+        ingestion_handler: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
+        self._ingestion_handler = ingestion_handler
         self._runner = JobRunner(
             store,
             worker_id=settings.worker_id,
@@ -70,6 +75,12 @@ class WorkerService:
                     continue
 
                 if job is None:
+                    if self._ingestion_handler is not None:
+                        try:
+                            if self._ingestion_handler():
+                                continue
+                        except Exception:
+                            logger.exception("ingestion run failed; continuing")
                     if once:
                         logger.info("no claimable job found")
                         return 0
@@ -101,7 +112,12 @@ class WorkerService:
 
 def serve(settings: Settings, *, once: bool = False) -> int:
     pool = create_pool(settings)
-    service = WorkerService(settings, PostgresJobStore(pool))
+    ingestion_store = PostgresIngestionStore(pool)
+    service = WorkerService(
+        settings,
+        PostgresJobStore(pool),
+        ingestion_handler=lambda: run_queued(settings, ingestion_store),
+    )
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, service.request_stop)
     try:

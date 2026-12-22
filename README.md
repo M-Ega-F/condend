@@ -2,7 +2,7 @@
 
 Otomasi RSS ke video vertikal 9:16 yang berjalan sepenuhnya di cloud dengan layanan free tier. Artikel dari feed RSS diolah menjadi analisis, script, storyboard, gambar AI, suara, subtitle, lalu dirender menjadi MP4 1080x1920 di worker Python.
 
-Status saat ini: **Fase 1 (Foundation) selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, test worker, dashboard dengan data uji). Provisioning cloud belum dijalankan karena menunggu kredensial milik Anda; ikuti urutan di bawah.
+Status saat ini: **Fase 1 (Foundation) dan Fase 2 (RSS & Article Infrastructure) selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, polling RSS nyata, impor historis, test worker, dashboard dengan data uji). Provisioning cloud belum dijalankan karena menunggu kredensial milik Anda; ikuti urutan di bawah.
 
 - `PRD.md`: sumber kebenaran produk (v2.0)
 - `DESIGN.md`: arah visual dashboard "Meja redaksi terang"
@@ -13,10 +13,10 @@ Status saat ini: **Fase 1 (Foundation) selesai di tingkat kode**. Verifikasi lok
 
 | Bagian | Layanan | Peran |
 |---|---|---|
-| Database, Auth, antrean | Supabase Cloud (Postgres + RLS + RPC) | 11 tabel, lease antrean lewat `claim_video_job` dan `renew_video_job_lease`, login admin |
-| Worker | Northflank Sandbox (Python 3.12) | Service `condend-worker serve` (always-on), job `rss-poll` (cron), job `render` (one-off) |
+| Database, Auth, antrean | Supabase Cloud (Postgres + RLS + RPC) | 12 tabel, lease antrean lewat `claim_video_job`, `renew_video_job_lease`, dan `claim_ingestion_run`, login admin |
+| Worker | Northflank Sandbox (Python 3.12) | Service `condend-worker serve` (always-on, juga memproses permintaan manual dashboard), job `rss-poll` (cron harian 06:00 WIB), job `render` (one-off) |
 | Media | Cloudflare R2 | Video, gambar, audio, subtitle, thumbnail |
-| Dashboard | Vercel Hobby (Next.js 16) | Halaman Ringkasan, Antrean, Aktivitas |
+| Dashboard | Vercel Hobby (Next.js 16) | Halaman Ringkasan, Sumber, Artikel, Antrean, Aktivitas |
 | AI teks | Google Gemini (Fase 3) | Analisis artikel, script, storyboard |
 | Gambar AI | Cloudflare Workers AI FLUX schnell, fallback Pollinations (Fase 4) | Visual scene |
 | Suara | Edge TTS, fallback Piper/Kokoro (Fase 4) | Narasi |
@@ -84,8 +84,8 @@ pnpm worker:test
 1. Buat project Supabase Cloud (region terdekat, misalnya Singapore).
 2. Terapkan migrasi, pilih salah satu:
    - CLI: `pnpm exec supabase login` (atau set `SUPABASE_ACCESS_TOKEN`), lalu `pnpm exec supabase link --project-ref <ref>` dan `pnpm exec supabase db push`.
-   - SQL Editor: jalankan `supabase/migrations/20261221090001_init_schema.sql` sampai `...0004_seed_app_settings.sql` berurutan.
-   Migrasi idempoten dan aman diulang. Seed `0004` memakai `on conflict do nothing`, jadi daftar admin tidak tertimpa saat push ulang.
+   - SQL Editor: jalankan `supabase/migrations/20261221090001_init_schema.sql` sampai `20261222090001_phase2_ingestion.sql` berurutan.
+   Migrasi idempoten dan aman diulang. Seed `0004` memakai `on conflict do nothing`, jadi daftar admin tidak tertimpa saat push ulang. Migrasi Fase 2 menambahkan tabel `ingestion_runs`, kolom ingest pada `rss_sources`/`articles`, fungsi `claim_ingestion_run`, seed sumber CNBC Indonesia, dan setting `daily_article_cap` (5).
 3. Catat dari Project Settings → API:
    - Project URL dan anon/publishable key untuk dashboard.
    - Service role key hanya untuk worker.
@@ -110,7 +110,7 @@ where key = 'admin_emails';
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY` (atau `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`)
    Jangan pernah mengisi service role key di Vercel.
 3. Deploy. Setiap push ke `main` otomatis dideploy ulang oleh integrasi Git Vercel setelah CI lulus.
-4. Buka domain Vercel, login dengan akun admin, pastikan halaman Ringkasan, Antrean, dan Aktivitas terbaca.
+4. Buka domain Vercel, login dengan akun admin, pastikan halaman Ringkasan, Sumber, Artikel, Antrean, dan Aktivitas terbaca.
 
 ### 3. Cloudflare R2
 
@@ -147,7 +147,7 @@ uv run condend-worker r2-setup             # buat bucket, CORS, lifecycle
    - Port 8000 HTTP, health check `GET /healthz` (liveness), kesiapan database di `GET /readyz`
    - Plan 0.5 vCPU / 1 GB, 1 replika, pasang secret group di atas
 4. Tambahkan job di project yang sama dengan secret group yang sama:
-   - `rss-poll`: command `condend-worker rss-poll`, jadwal cron sesuai interval polling (default tiap 15 menit), 0.25 vCPU / 0.5 GB. Masih skeleton sampai Fase 2.
+   - `rss-poll`: command `condend-worker rss-poll`, jadwal cron harian `0 6 * * *` pada zona waktu Asia/Jakarta (06:00 WIB), 0.25 vCPU / 0.5 GB. Job ini membuat satu run `scheduled` dan mengimpor maksimal 5 artikel per hari WIB.
    - `render`: command `condend-worker render`, one-off (dipicu worker pada Fase 4), 1 vCPU / 2 GB. Masih skeleton sampai Fase 4.
 5. Verifikasi dari mesin Anda (setelah port HTTP dibuka atau lewat console Northflank): `GET /healthz` mengembalikan `status: ok`, `GET /readyz` mengembalikan `status: ready` bila koneksi Postgres sehat.
 
@@ -172,6 +172,16 @@ Detail perintah worker dan integration test ada di `worker/README.md`.
 | Migrasi dapat dijalankan ulang dengan aman | `pnpm exec supabase db push` dua kali atau jalankan ulang SQL Editor | Terverifikasi lokal (reset dan push ulang) |
 | R2 bucket dan lifecycle | `condend-worker r2-setup` lalu cek bucket di dashboard Cloudflare | `--dry-run` terverifikasi lokal; eksekusi nyata menunggu kredensial R2 |
 
+## Verifikasi kriteria penerimaan Fase 2
+
+| Kriteria PRD | Cara verifikasi | Status |
+|---|---|---|
+| Beberapa sumber RSS dapat dikonfigurasi | Halaman Sumber (tambah, aktif/nonaktif, hapus) atau SQL `rss_sources` | Terverifikasi lokal lewat UI Playwright; cloud menunggu kredensial |
+| Impor historis sesuai ketersediaan arsip | `condend-worker rss-poll --historical --from <tanggal> --to <tanggal>` atau formulir Impor historis | Terverifikasi lokal ke CNBC: 71 entri dalam rentang 20 Des dan 38 entri untuk 15-16 Des; maksimal 5 diimpor per run |
+| Deteksi otomatis artikel baru | Cron `rss-poll` 06:00 WIB plus tombol Poll sekarang | Terverifikasi lokal (feed CNBC 100 item, 5 diimpor, run berikutnya 0 karena batas harian) |
+| Tidak ada entri duplikat | Unique `canonical_url`/`normalized_url` plus cek content hash/guid dan flag near-duplicate | Terverifikasi lokal (run ulang mengimpor 0) |
+| Kegagalan ekstraksi tercatat | `articles.extraction_error`, status `extraction_failed`, dan `workflow_logs` | Terverifikasi lewat unit test; cloud menunggu kredensial |
+
 ## Keamanan
 
 - `SUPABASE_SERVICE_ROLE_KEY` dan kredensial R2 hanya di secret worker/Northflank. Jangan pernah menaruhnya di `NEXT_PUBLIC_*`, repo, atau pesan.
@@ -179,8 +189,8 @@ Detail perintah worker dan integration test ada di `worker/README.md`.
 - `R2_ALLOWED_ORIGINS` harus origin eksplisit; wildcard ditolak oleh konfigurasi worker.
 - `.env`, `.env.local`, `.venv`, `.next`, `supabase/.temp`, dan `supabase/.branches` sudah diabaikan Git.
 
-## Cakupan Fase 1
+## Cakupan
 
-Sudah ada: monorepo, migrasi schema + RPC antrean dengan lease + RLS, dashboard admin (login, Ringkasan, Antrean dengan filter, Aktivitas, tema terang/gelap), worker (loop klaim job, heartbeat lease, handler smoke `foundation_smoke`, health endpoint, CLI `rss-poll`/`render`/`r2-setup`), CI, dan workflow deploy worker.
+Sudah ada: monorepo, migrasi schema + RPC antrean video dan ingestion + RLS, dashboard admin (login, Ringkasan, Sumber, Artikel, Antrean dengan filter, Aktivitas, tema terang/gelap), worker (loop klaim job, heartbeat lease, health endpoint, CLI `rss-poll`/`render`/`r2-setup`), polling RSS dengan batas 5 artikel per hari WIB, impor historis dari sitemap, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, CI, dan workflow deploy worker.
 
-Belum dibangun (Fase 2 sampai 6, lihat `PRD.md`): polling RSS dan ekstraksi artikel, mesin AI Gemini, pipeline media Full Auto, unggah klip Semi Auto, render ffmpeg, QC, library video, kuota, dan halaman pengaturan.
+Belum dibangun (Fase 3 sampai 6, lihat `PRD.md`): mesin AI Gemini, pipeline media Full Auto, unggah klip Semi Auto, render ffmpeg, QC, library video, kuota, dan halaman pengaturan.

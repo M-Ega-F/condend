@@ -1,4 +1,13 @@
-import type { JobStatus, LogLevel, ProductionMode } from "./types";
+import type {
+  ArticleStatus,
+  ExtractionStatus,
+  IngestionRunStatus,
+  IngestionTrigger,
+  JobStatus,
+  LogLevel,
+  ProductionMode,
+  SourceHealth,
+} from "./types";
 
 export type Tone = "neutral" | "active" | "attention" | "danger" | "done";
 
@@ -92,3 +101,44 @@ export function parseQueueFilter(value: string | null | undefined): QueueFilter 
   }
   return "semua";
 }
+
+export const SOURCE_HEALTH_META: Record<SourceHealth, { label: string; tone: Tone }> = {
+  unknown: { label: "Belum dicek", tone: "neutral" },
+  healthy: { label: "Sehat", tone: "done" },
+  degraded: { label: "Terganggu", tone: "attention" },
+  error: { label: "Galat", tone: "danger" },
+};
+
+export const ARTICLE_STATUS_META: Record<ArticleStatus, { label: string; tone: Tone }> = {
+  discovered: { label: "Ditemukan", tone: "neutral" },
+  extracting: { label: "Ekstraksi", tone: "active" },
+  extracted: { label: "Terekstrak", tone: "done" },
+  analyzing: { label: "Dianalisis", tone: "active" },
+  eligible: { label: "Layak", tone: "done" },
+  rejected: { label: "Ditolak", tone: "neutral" },
+  queued: { label: "Diantrekan", tone: "active" },
+  duplicate: { label: "Duplikat", tone: "neutral" },
+  extraction_failed: { label: "Ekstraksi gagal", tone: "danger" },
+  analysis_failed: { label: "Analisis gagal", tone: "danger" },
+};
+
+export const EXTRACTION_STATUS_META: Record<ExtractionStatus, { label: string; tone: Tone }> = {
+  pending: { label: "Menunggu ekstraksi", tone: "neutral" },
+  extracting: { label: "Sedang ekstraksi", tone: "active" },
+  extracted: { label: "Terekstrak", tone: "done" },
+  failed: { label: "Ekstraksi gagal", tone: "danger" },
+};
+
+export const INGESTION_TRIGGER_LABEL: Record<IngestionTrigger, string> = {
+  scheduled: "Terjadwal",
+  manual: "Manual",
+  historical: "Historis",
+};
+
+export const INGESTION_RUN_STATUS_META: Record<IngestionRunStatus, { label: string; tone: Tone }> = {
+  queued: { label: "Menunggu worker", tone: "neutral" },
+  running: { label: "Berjalan", tone: "active" },
+  completed: { label: "Selesai", tone: "done" },
+  failed: { label: "Gagal", tone: "danger" },
+  cancelled: { label: "Dibatalkan", tone: "neutral" },
+};

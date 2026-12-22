@@ -9,7 +9,7 @@ import {
   type AttentionStatus,
   type QueueFilter,
 } from "./labels";
-import type { JobRow, LogRow } from "./types";
+import type { ArticleRow, IngestionRunRow, JobRow, LogRow, SourceRow } from "./types";
 
 export type QueryResult<T> = { ok: true; data: T } | { ok: false; message: string };
 
@@ -183,4 +183,73 @@ export async function getLogs(supabase: SupabaseClient): Promise<QueryResult<Log
   }
 
   return { ok: true, data: (data ?? []) as unknown as LogRow[] };
+}
+
+export const SOURCE_COLUMNS =
+  "id, name, feed_url, website_url, category, language, enabled, health_status, last_synced_at, last_success_at, last_error, feed_title, feed_item_count, archive_checked_at, archive_oldest_at, sitemap_url, created_at";
+
+function joinedSourceName(raw: unknown): string | null {
+  if (Array.isArray(raw)) {
+    const first = raw[0] as { name?: unknown } | undefined;
+    return first && typeof first.name === "string" ? first.name : null;
+  }
+  if (raw && typeof raw === "object" && "name" in raw) {
+    const name = (raw as { name?: unknown }).name;
+    return typeof name === "string" ? name : null;
+  }
+  return null;
+}
+
+export async function getSources(supabase: SupabaseClient): Promise<QueryResult<SourceRow[]>> {
+  const { data, error } = await supabase
+    .from("rss_sources")
+    .select(SOURCE_COLUMNS)
+    .order("name");
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  return { ok: true, data: (data ?? []) as unknown as SourceRow[] };
+}
+
+export async function getArticles(
+  supabase: SupabaseClient,
+  limit = 50,
+): Promise<QueryResult<ArticleRow[]>> {
+  const { data, error } = await supabase
+    .from("articles")
+    .select(
+      "id, source_id, title, canonical_url, published_at, wib_published_date, status, extraction_status, extraction_method, extraction_error, near_duplicate_of, discovered_at, rss_sources(name)",
+    )
+    .order("discovered_at", { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  const rows = ((data ?? []) as unknown as (ArticleRow & { rss_sources?: unknown })[]).map(
+    (row) => ({ ...row, sourceName: joinedSourceName(row.rss_sources) }),
+  );
+  return { ok: true, data: rows };
+}
+
+export async function getIngestionRuns(
+  supabase: SupabaseClient,
+  limit = 20,
+): Promise<QueryResult<IngestionRunRow[]>> {
+  const { data, error } = await supabase
+    .from("ingestion_runs")
+    .select(
+      "id, source_id, trigger, status, range_from, range_to, items_found, items_imported, items_skipped_video, items_skipped_duplicate, items_skipped_cap, items_failed, error, created_at, finished_at, rss_sources(name)",
+    )
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  const rows = ((data ?? []) as unknown as (IngestionRunRow & { rss_sources?: unknown })[]).map(
+    (row) => ({ ...row, sourceName: joinedSourceName(row.rss_sources) }),
+  );
+  return { ok: true, data: rows };
 }

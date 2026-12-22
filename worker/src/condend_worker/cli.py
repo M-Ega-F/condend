@@ -5,6 +5,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
+from datetime import date
 
 from condend_worker import __version__
 from condend_worker.config import Settings
@@ -23,17 +24,40 @@ def _build_parser() -> argparse.ArgumentParser:
         "--once", action="store_true", help="Claim and process at most one job, then exit"
     )
 
-    sub.add_parser("rss-poll", help="Run the scheduled RSS polling job (skeleton until Phase 2)")
     sub.add_parser("render", help="Run the one-off render job (skeleton until Phase 4)")
 
+    rss_cmd = sub.add_parser("rss-poll", help="Poll RSS sources or import historical articles")
+    rss_cmd.add_argument("--manual", action="store_true", help="Record the run as a manual trigger")
+    rss_cmd.add_argument(
+        "--historical",
+        action="store_true",
+        help="Import from the source sitemap archive instead of the live feed",
+    )
+    rss_cmd.add_argument(
+        "--from", dest="range_from", type=_parse_date, default=None, metavar="YYYY-MM-DD"
+    )
+    rss_cmd.add_argument(
+        "--to", dest="range_to", type=_parse_date, default=None, metavar="YYYY-MM-DD"
+    )
+    rss_cmd.add_argument("--source-id", default=None, help="Limit to one RSS source id")
+
     health_cmd = sub.add_parser("healthcheck", help="Call the local /healthz endpoint")
-    health_cmd.add_argument("--url", default=None, help="Defaults to http://127.0.0.1:$PORT/healthz")
+    health_cmd.add_argument(
+        "--url", default=None, help="Defaults to http://127.0.0.1:$PORT/healthz"
+    )
 
     r2_cmd = sub.add_parser("r2-setup", help="Create the R2 bucket and apply CORS + lifecycle")
     r2_cmd.add_argument(
         "--dry-run", action="store_true", help="Print CORS/lifecycle config without calling R2"
     )
     return parser
+
+
+def _parse_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid date {value!r}; expected YYYY-MM-DD") from exc
 
 
 def _healthcheck(url: str, timeout: float = 3.0) -> int:
@@ -71,7 +95,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "rss-poll":
         from condend_worker.pipeline import rss_poll
 
-        return rss_poll.run(settings)
+        if args.historical and (args.range_from is None or args.range_to is None):
+            print("rss-poll --historical requires --from and --to", file=sys.stderr)
+            return 2
+        return rss_poll.run(
+            settings,
+            manual=args.manual,
+            historical=args.historical,
+            range_from=args.range_from,
+            range_to=args.range_to,
+            source_id=args.source_id,
+        )
 
     if args.command == "render":
         from condend_worker.pipeline import render

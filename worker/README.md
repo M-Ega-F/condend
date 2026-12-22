@@ -1,6 +1,6 @@
 # Condend Worker
 
-Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 berisi fondasi: loop klaim job dari antrean Postgres cloud (`claim_video_job` dengan lease), heartbeat lease, health endpoint, logging JSON, entrypoint CLI untuk job `rss-poll` dan `render`, serta utilitas provisioning R2.
+Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`.
 
 Semua layanan berjalan di cloud. Tidak ada Supabase lokal atau server lokal yang dibutuhkan; Docker hanya dipakai untuk membangun image worker saat deploy.
 
@@ -15,7 +15,8 @@ worker/
 │  ├─ runner.py         # JobRunner (smoke handler Fase 1) + LeaseKeeper
 │  ├─ service.py        # WorkerService loop (serve / --once)
 │  ├─ health.py         # GET /healthz, GET /readyz di $PORT
-│  ├─ pipeline/         # placeholder rss_poll.py (Fase 2), render.py (Fase 4)
+│  ├─ ingest/           # Fase 2: fetch SSRF-safe, feed, sitemap, dedupe, ekstraksi, runner, store
+│  ├─ pipeline/         # rss_poll.py (Fase 2), render.py (Fase 4)
 │  └─ ops/r2_setup.py   # buat bucket R2 + CORS + lifecycle
 ├─ tests/               # unit test + integration test (opt-in ke DB cloud)
 ├─ Dockerfile           # image python:3.12-slim + uv (non-root)
@@ -33,6 +34,9 @@ Salin `worker/.env.example` ke `worker/.env` (hanya untuk lokal) atau isi enviro
 | `SUPABASE_SERVICE_ROLE_KEY` | Service role key, hanya disimpan di worker. Jangan pernah diekspos ke dashboard atau browser. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (dipakai `r2-setup`, pipeline media mulai Fase 4). |
 | `R2_ALLOWED_ORIGINS` | JSON array origin dashboard, contoh `["https://condend.vercel.app"]`. Tanpa wildcard. |
+| `RSS_USER_AGENT`, `RSS_REQUEST_TIMEOUT_SECONDS`, `RSS_MAX_FEED_BYTES`, `RSS_MAX_ARTICLE_BYTES`, `RSS_MAX_REDIRECTS` | Batas fetch RSS/artikel: timeout default 20 detik, ukuran feed 5 MB, artikel 8 MB, maksimal 5 redirect. |
+| `RSS_NEAR_DUPLICATE_LOOKBACK_DAYS` | Jendela pembanding judul untuk flag near-duplicate (default 7 hari). |
+| `INGESTION_LEASE_SECONDS` | Lease run `ingestion_runs` yang diklaim worker (default 900 detik). |
 
 Variabel loop: `WORKER_POLL_INTERVAL_SECONDS` (default 2), `WORKER_LEASE_SECONDS` (default 60), `WORKER_HEARTBEAT_INTERVAL_SECONDS` (default 15, wajib lebih kecil dari lease). Biarkan `WORKER_ID` kosong di Northflank agar tiap replika mendapat id unik `worker-<hostname>-<pid>`.
 
@@ -54,7 +58,10 @@ uv run pytest                                  # unit test (tanpa database)
 uv run ruff check .
 uv run pytest -m integration                   # opsional: butuh CONDEND_INTEGRATION_DB_URL
 uv run condend-worker serve --once             # klaim & proses maksimal 1 job lalu keluar
-uv run condend-worker rss-poll                 # skeleton job terjadwal (Fase 2)
+uv run condend-worker rss-poll                 # polling harian: ambil maks 5 artikel hari ini (WIB)
+uv run condend-worker rss-poll --manual        # tandai run sebagai trigger manual
+uv run condend-worker rss-poll --historical --from 2026-12-15 --to 2026-12-16
+uv run condend-worker rss-poll --source-id <uuid>   # batasi ke satu sumber
 uv run condend-worker render                   # skeleton job render (Fase 4)
 uv run condend-worker healthcheck              # cek http://127.0.0.1:$PORT/healthz
 uv run condend-worker r2-setup --dry-run       # cetak rencana CORS + lifecycle tanpa memanggil R2
@@ -70,7 +77,7 @@ Integration test membuat data uji lalu rollback/cleanup; arahkan `CONDEND_INTEGR
 2. Buat service `condend-worker` dari repo GitHub (build dengan Dockerfile path `/worker/Dockerfile`, build context `/worker`, keduanya relatif terhadap root repo), port internal `8000`, health check HTTP `GET /healthz` port 8000.
 3. Resource: 0.5 vCPU / 1 GB, 1 replika. Build & deploy otomatis dari branch `main`.
 4. Tambahkan job:
-   - `rss-poll`: command `condend-worker rss-poll`, cron sesuai interval default (mis. tiap 15 menit), resource 0.25 vCPU / 0.5 GB, secret group yang sama.
+   - `rss-poll`: command `condend-worker rss-poll`, cron harian `0 6 * * *` zona waktu Asia/Jakarta (06:00 WIB), resource 0.25 vCPU / 0.5 GB, secret group yang sama.
    - `render`: command `condend-worker render`, one-off (dipicu worker pada Fase 4), 1 vCPU / 2 GB. Mulai Fase 4 image worker akan menyertakan `ffmpeg` dan `ffprobe`.
 5. Jalankan smoke test sekali: `condend-worker serve --once` dengan job dummy atau gunakan job uji di DB.
 
@@ -91,3 +98,16 @@ Perintah ini membuat bucket jika belum ada, memasang CORS (hanya origin dashboar
 - Worker memperpanjang lease via `public.renew_video_job_lease(job_id, worker_id, lease_seconds)` selama memproses.
 - Handler smoke Fase 1: set `current_stage = 'foundation_smoke'`, `progress = 50`, lalu `status = 'completed'`, `progress = 100`, `completed_at = now()`, serta menulis `workflow_logs`. Semua update dikunci `lease_owner = worker_id` agar worker yang kehilangan lease tidak menimpa state.
 - Fase 2+ mengganti handler smoke dengan dispatcher pipeline bertahap.
+
+## Ingestion RSS (Fase 2)
+
+- Sumber: tabel `rss_sources`; migrasi Fase 2 men-seed CNBC Indonesia (`https://www.cnbcindonesia.com/rss`).
+- Hari WIB: "berita hari ini" adalah tanggal kalender Asia/Jakarta dari `published_at` (fallback waktu sekarang). Nilainya disimpan di `articles.wib_published_date` lewat trigger dan dipakai untuk menghitung batas.
+- Batas harian: `app_settings.daily_article_cap` (default 5) untuk seluruh sumber, dihitung per tanggal terbit WIB. `pg_advisory_xact_lock` mencegah dua run bersamaan melampaui batas.
+- Urutan pemilihan: judul berawalan `Video:` dilewati, sisanya diurutkan terbaru ke terlama. Polling harian hanya mengambil artikel hari ini; impor historis hanya rentang tanggal yang diminta dan maksimal 5 artikel per run.
+- Dedupe: URL dinormalisasi (tanpa fragment dan parameter tracking) dan unik pada `canonical_url`/`normalized_url`; content hash dan `source_guid` ikut dicek; judul yang mirip ditandai `near_duplicate_of` tanpa dibuang.
+- Kegagalan ekstraksi tetap memakai slot hari itu: artikel tersimpan dengan status `extraction_failed`, pesan di `articles.extraction_error`, dan log di `workflow_logs`.
+- Ekstraksi: `trafilatura` terlebih dahulu, lalu adapter fallback (saat ini `NullFallbackExtractor`, belum memanggil provider eksternal).
+- Fetch: hanya http/https, tanpa credential di URL, host harus resolve ke IP publik (loopback/private/link-local/metadata ditolak), redirect divalidasi, dengan timeout dan batas ukuran.
+- Impor historis menemukan artikel dari sitemap berita situs (`sitemap_url` atau `<website_url>/sitemap.xml`). Batas arsip yang terdeteksi dicatat di `rss_sources.archive_oldest_at`, dan item di luar ketersediaan arsip tidak diklaim.
+- Permintaan manual dan impor historis dari dashboard masuk sebagai baris `ingestion_runs` berstatus `queued`; worker `serve` mengklaimnya lewat `claim_ingestion_run`.

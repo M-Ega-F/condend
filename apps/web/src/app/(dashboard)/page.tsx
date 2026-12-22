@@ -202,12 +202,13 @@ export default async function OverviewPage() {
         className="mt-14 border-t border-rule pt-6 text-sm leading-relaxed text-muted"
       >
         <h2 id="cakupan-fase-1" className="font-semibold text-ink">
-          Cakupan Fase 1
+          Cakupan fase
         </h2>
         <p className="mt-2 max-w-3xl">
-          Yang sudah aktif: login admin, antrean job dengan lease, log aktivitas, dan utilitas bucket R2.
-          Pengambilan RSS (Fase 2), mesin AI (Fase 3), produksi otomatis (Fase 4), klip manual (Fase 5),
-          serta kuota dan halaman lanjutan (Fase 6) belum dibangun.
+          Yang sudah aktif: login admin, antrean job dengan lease, log aktivitas, pengambilan RSS
+          dengan batas harian, impor historis, dan utilitas bucket R2. Mesin AI (Fase 3), produksi
+          otomatis (Fase 4), klip manual (Fase 5), serta kuota dan halaman lanjutan (Fase 6) belum
+          dibangun.
         </p>
       </section>
     </>

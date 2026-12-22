@@ -1,0 +1,160 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+
+import type { ActionState } from "@/lib/action-state";
+import { requireAdmin } from "@/lib/auth";
+
+const DASHBOARD_PATHS = ["/", "/sumber", "/artikel", "/aktivitas"] as const;
+
+function revalidateDashboard(): void {
+  for (const path of DASHBOARD_PATHS) {
+    revalidatePath(path);
+  }
+}
+
+function cleanUrl(value: FormDataEntryValue | null): string | null {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) {
+    return null;
+  }
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function cleanDate(value: FormDataEntryValue | null): string | null {
+  const raw = typeof value === "string" ? value.trim() : "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
+}
+
+function describeDbError(message: string): string {
+  if (/duplicate key|already exists/i.test(message)) {
+    return "Data itu sudah ada, misalnya URL feed yang sama.";
+  }
+  if (/row-level security|permission denied/i.test(message)) {
+    return "Akun ini tidak punya izin admin untuk tindakan tersebut.";
+  }
+  return message;
+}
+
+export async function addSourceAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase } = await requireAdmin();
+  const name = String(formData.get("name") ?? "").trim();
+  const feedUrl = cleanUrl(formData.get("feed_url"));
+  const websiteUrl = cleanUrl(formData.get("website_url"));
+  const category = String(formData.get("category") ?? "").trim() || null;
+  const language = formData.get("language") === "en" ? "en" : "id";
+
+  if (!name) {
+    return { ok: false, message: "Nama sumber wajib diisi." };
+  }
+  if (!feedUrl) {
+    return { ok: false, message: "URL feed harus berupa alamat http atau https yang valid." };
+  }
+
+  const { error } = await supabase.from("rss_sources").insert({
+    name,
+    feed_url: feedUrl,
+    website_url: websiteUrl,
+    category,
+    language,
+  });
+  if (error) {
+    return { ok: false, message: describeDbError(error.message) };
+  }
+  revalidateDashboard();
+  return { ok: true, message: `Sumber ${name} ditambahkan.` };
+}
+
+export async function toggleSourceAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const id = String(formData.get("id") ?? "");
+  const enabled = formData.get("enabled") === "1";
+  if (!id) {
+    return;
+  }
+  const { error } = await supabase.from("rss_sources").update({ enabled }).eq("id", id);
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  revalidateDashboard();
+}
+
+export async function deleteSourceAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const id = String(formData.get("id") ?? "");
+  if (!id) {
+    return;
+  }
+  const { error } = await supabase.from("rss_sources").delete().eq("id", id);
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  revalidateDashboard();
+}
+
+export async function pollSourceAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase, userId } = await requireAdmin();
+  const sourceId = String(formData.get("source_id") ?? "").trim() || null;
+  const { error } = await supabase.from("ingestion_runs").insert({
+    source_id: sourceId,
+    trigger: "manual",
+    status: "queued",
+    requested_by: userId,
+  });
+  if (error) {
+    return { ok: false, message: describeDbError(error.message) };
+  }
+  revalidateDashboard();
+  return {
+    ok: true,
+    message: "Permintaan pengambilan dikirim. Worker memprosesnya saat antrean dicek.",
+  };
+}
+
+export async function queueImportAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase, userId } = await requireAdmin();
+  const sourceId = String(formData.get("source_id") ?? "").trim() || null;
+  const rangeFrom = cleanDate(formData.get("range_from"));
+  const rangeTo = cleanDate(formData.get("range_to"));
+
+  if (!rangeFrom || !rangeTo) {
+    return { ok: false, message: "Isi tanggal awal dan tanggal akhir." };
+  }
+  if (rangeFrom > rangeTo) {
+    return { ok: false, message: "Tanggal awal tidak boleh setelah tanggal akhir." };
+  }
+
+  const { error } = await supabase.from("ingestion_runs").insert({
+    source_id: sourceId,
+    trigger: "historical",
+    status: "queued",
+    range_from: rangeFrom,
+    range_to: rangeTo,
+    requested_by: userId,
+  });
+  if (error) {
+    return { ok: false, message: describeDbError(error.message) };
+  }
+  revalidateDashboard();
+  return {
+    ok: true,
+    message: `Impor historis ${rangeFrom} sampai ${rangeTo} dikirim ke antrean. Maksimal 5 artikel per hari WIB.`,
+  };
+}

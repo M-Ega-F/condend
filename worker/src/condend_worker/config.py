@@ -37,6 +37,14 @@ class Settings(BaseSettings):
     worker_heartbeat_interval_seconds: float = Field(default=15.0, ge=1.0, le=600)
     worker_smoke_delay_seconds: float = Field(default=0.0, ge=0, le=30)
 
+    rss_user_agent: str = "CondendBot/0.2 (RSS ingestion)"
+    rss_request_timeout_seconds: float = Field(default=20.0, ge=1, le=120)
+    rss_max_feed_bytes: int = Field(default=5_000_000, ge=10_000)
+    rss_max_article_bytes: int = Field(default=8_000_000, ge=10_000)
+    rss_max_redirects: int = Field(default=5, ge=0, le=10)
+    rss_near_duplicate_lookback_days: int = Field(default=7, ge=1, le=90)
+    ingestion_lease_seconds: int = Field(default=900, ge=60, le=7200)
+
     r2_account_id: str | None = None
     r2_access_key_id: str | None = None
     r2_secret_access_key: str | None = None
