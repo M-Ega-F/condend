@@ -484,6 +484,13 @@ class PostgresJobStore:
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def get_render_job_status(self, job_id: str) -> str | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "select status from public.video_jobs where id = %s::uuid", (job_id,)
+            ).fetchone()
+        return str(row["status"]) if row else None
+
     def get_media_settings_row(self) -> dict[str, Any]:
         keys = (
             "ai",

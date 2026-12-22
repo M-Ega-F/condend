@@ -688,8 +688,22 @@ def _check_tools() -> None:
     require_tool("ffprobe")
 
 
-def run(settings: Settings, *, once: bool = False) -> int:
-    """Entry point for `condend-worker render` (one-off render job)."""
+def claim_specific_render_job(store: Any, settings: Settings, job_id: str) -> dict[str, Any] | None:
+    """Wait for a render slot while the requested job remains in the render queue."""
+    deadline = time.monotonic() + 35 * 60
+    while True:
+        job = store.claim_next_render_job(settings.worker_id, settings.render_lease_seconds, job_id)
+        if job is not None:
+            return job
+        if store.get_render_job_status(job_id) not in ("rendering", "quality_check"):
+            return None
+        if time.monotonic() >= deadline:
+            raise RenderError("timed out waiting for a render slot")
+        time.sleep(10)
+
+
+def run(settings: Settings, *, once: bool = False, job_id: str | None = None) -> int:
+    """Run a one-off render job, a specific job, or drain the render queue."""
     from condend_worker.store import PostgresJobStore, create_pool
 
     try:
@@ -702,6 +716,16 @@ def run(settings: Settings, *, once: bool = False) -> int:
         store = PostgresJobStore(pool)
         storage = build_storage(settings)
         processor = RenderProcessor(store, settings, settings.worker_id, storage=storage)
+        if job_id:
+            try:
+                job = claim_specific_render_job(store, settings, job_id)
+            except RenderError as exc:
+                logger.error("render slot unavailable", extra={"job_id": job_id, "error": str(exc)})
+                return 1
+            if job is None:
+                logger.info("render job not claimable", extra={"job_id": job_id})
+                return 0
+            return 0 if processor.process(job) else 1
         processed = (1 if processor.run_once() else 0) if once else processor.drain()
         logger.info("render job finished", extra={"processed_jobs": processed})
         return 0

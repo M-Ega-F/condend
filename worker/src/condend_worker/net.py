@@ -21,6 +21,11 @@ class HttpResponse:
         return json.loads(self.text)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
+
+
 def http_request(
     method: str,
     url: str,
@@ -29,6 +34,7 @@ def http_request(
     data: bytes | dict[str, Any] | None = None,
     timeout: float = 30.0,
     user_agent: str = "CondendBot/0.4 (media pipeline)",
+    follow_redirects: bool = True,
 ) -> HttpResponse:
     request_headers = {"User-Agent": user_agent}
     request_headers.update(headers or {})
@@ -40,7 +46,10 @@ def http_request(
         body = data
     request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        opener = urllib.request.urlopen if follow_redirects else urllib.request.build_opener(
+            _NoRedirect()
+        ).open
+        with opener(request, timeout=timeout) as response:
             return HttpResponse(
                 status=int(response.status),
                 headers={key.lower(): value for key, value in response.headers.items()},

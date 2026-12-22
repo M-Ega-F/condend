@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Sequence
 from datetime import date
+from uuid import UUID
 
 from condend_worker import __version__
 from condend_worker.config import Settings
@@ -27,9 +28,11 @@ def _build_parser() -> argparse.ArgumentParser:
     render_cmd = sub.add_parser(
         "render", help="Run the one-off render job (compose, QC, upload to library)"
     )
-    render_cmd.add_argument(
+    render_mode = render_cmd.add_mutually_exclusive_group()
+    render_mode.add_argument(
         "--once", action="store_true", help="Claim and process at most one render job, then exit"
     )
+    render_mode.add_argument("--job-id", type=UUID, help="Render one specific job, then exit")
 
     retention_cmd = sub.add_parser(
         "retention-cleanup", help="Delete expired final videos from storage (keeps metadata)"
@@ -131,7 +134,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "render":
         from condend_worker.pipeline import render
 
-        return render.run(settings, once=args.once)
+        return render.run(
+            settings, once=args.once, job_id=str(args.job_id) if args.job_id else None
+        )
 
     if args.command == "retention-cleanup":
         import json

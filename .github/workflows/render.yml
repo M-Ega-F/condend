@@ -1,0 +1,55 @@
+name: Render video
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Video job UUID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.11.8"
+          python-version: "3.12"
+
+      - name: Install media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core
+
+      - name: Install worker
+        working-directory: worker
+        run: uv sync --frozen --no-dev
+
+      - name: Render and upload to R2
+        working-directory: worker
+        env:
+          RENDER_JOB_ID: ${{ inputs.job_id }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          STORAGE_BACKEND: r2
+          RENDER_FONTS_DIR: /usr/share/fonts/truetype/liberation
+          RENDER_FONT_PATH: /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf
+        run: uv run --frozen --no-dev condend-worker render --job-id "$RENDER_JOB_ID"

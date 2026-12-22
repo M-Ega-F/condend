@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     render_font_path: str | None = None
     render_timeout_seconds: int = Field(default=1200, ge=30, le=3600)
     render_lease_seconds: int = Field(default=900, ge=30, le=3600)
+    github_render_repository: str | None = None
+    github_render_token: str | None = None
+    github_render_ref: str = "main"
     northflank_api_base_url: str = "https://api.northflank.com/v1"
     northflank_api_token: str | None = None
     northflank_project_id: str | None = None

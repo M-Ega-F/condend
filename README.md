@@ -20,10 +20,14 @@ Status saat ini: **Fase 1 sampai Fase 6 selesai di tingkat kode**. Verifikasi lo
 | AI teks | Google Gemini free tier | Analisis artikel, eligibility, script, storyboard (Fase 3) |
 | Gambar AI | Cloudflare Workers AI FLUX schnell, fallback Pollinations | Visual scene (Fase 4) |
 | Suara | Edge TTS, fallback Piper/Kokoro | Narasi (Fase 4) |
-| Render | ffmpeg + libass di job `render` | MP4 9:16 H.264 High + AAC (Fase 4) |
+| Render | GitHub Actions + ffmpeg/libass | MP4 9:16 H.264 High + AAC (Fase 4); Northflank tersedia sebagai fallback |
 | CI/CD | GitHub Actions + integrasi Git Vercel | Lint, typecheck, build, test, lalu trigger build Northflank |
 
 Tidak memakai n8n, stock footage, gambar editorial, maupun AI video generation. Dashboard memakai anon/publishable key + RLS; service role key hanya ada di worker.
+
+Untuk mengaktifkan render GitHub Actions, ikuti bagian **Render melalui GitHub Actions**
+di [worker/README.md](worker/README.md). Runner standar repository privat memakai
+kuota GitHub Actions. Periksa budget sebelum menjalankan render.
 
 ## Struktur repositori
 

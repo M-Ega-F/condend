@@ -165,6 +165,30 @@ Job dengan `production_mode = manual_clips` berhenti di `awaiting_manual_assets`
 - Render menormalkan klip saat komposisi: scale/crop 1080x1920, fps 30, potong bila lebih panjang, slow-motion maksimal 15% lalu freeze frame bila lebih pendek; di luar toleransi job gagal dengan pesan jelas. Audio klip dibuang (hanya stream video yang dipakai).
 - Pengaturan unggahan ada di `app_settings.manual_clips` (`max_size_mb`, `allowed_extensions`, `min_width`, `min_height`, `aspect_tolerance`, `duration_tolerance`, `deadline_days`).
 
+## Render melalui GitHub Actions
+
+Workflow `.github/workflows/render.yml` merender satu job dan mengunggah hasil ke R2.
+Worker utama tetap berjalan di Northflank. GitHub Actions memakai kuota akun untuk
+repository privat; runner standar repository publik gratis. Periksa budget dan
+kuota sebelum menjalankan. Lihat [penagihan GitHub Actions](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+
+1. Gabungkan perubahan ini ke branch `main` agar workflow tersedia di GitHub.
+2. Di repository GitHub → Settings → Secrets and variables → Actions, buat
+   secrets `SUPABASE_DB_URL`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`,
+   `R2_SECRET_ACCESS_KEY`, dan `R2_BUCKET_NAME`. Gunakan koneksi database TLS.
+3. Buat fine-grained token untuk repository ini dengan izin Actions: Read and write.
+   Pada environment service utama isi `GITHUB_RENDER_REPOSITORY=owner/repo`,
+   `GITHUB_RENDER_TOKEN` dengan token tersebut, dan `GITHUB_RENDER_REF=main`.
+4. Deploy versi worker terbaru. Setelah media siap, worker memicu workflow untuk
+   UUID job terkait. Periksa tab Actions dan library video setelah pengujian.
+5. Nonaktifkan job render Northflank setelah berhasil. Biarkan service utama dan
+   polling RSS berjalan. Kosongkan variabel pemicu render Northflank bila tidak dipakai.
+
+Jika dispatch gagal, jalankan workflow **Render video** secara manual dari tab
+Actions dengan UUID job yang masih menunggu render. Jika kuota habis, periksa
+billing dan antrean sebelum mencoba lagi. Saat variabel GitHub tidak diisi,
+pemicu Northflank yang lama tetap tersedia.
+
 ## Keandalan, kuota, dan kill switch (Fase 6)
 
 - **Retry dengan backoff.** Job yang gagal sementara dijadwalkan ulang (`retry_scheduled`) dengan jeda eksponensial dari `app_settings.retry_policy` (`max_retries`, `base_delay_seconds`, `max_delay_seconds`). `video_jobs.next_attempt_at` mencegah klaim sebelum waktunya. Job yang gagal permanen atau kehabisan percobaan menjadi `failed`.

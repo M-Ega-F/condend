@@ -8,7 +8,7 @@ from typing import Any
 from condend_worker.ai.gemini import GeminiError, StructuredGenerator, build_generator
 from condend_worker.config import Settings
 from condend_worker.db import JobStore
-from condend_worker.ops.northflank import trigger_render_job
+from condend_worker.ops.render_trigger import trigger_render_job
 from condend_worker.pipeline.ai_content import (
     ContentSettings,
     analyze_article,
@@ -243,7 +243,7 @@ class JobRunner:
             stage=stage,
             level="info" if triggered else "warning",
             message=(
-                "Render job Northflank dipicu"
+                "Pemicu render berhasil dikirim"
                 if triggered
                 else "Render job menunggu dipicu (jalankan `condend-worker render`)"
             ),
