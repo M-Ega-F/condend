@@ -179,7 +179,9 @@ def test_fetch_track_downloads_http_audio_and_sniffs_mime(tmp_path: Path) -> Non
 def test_fetch_track_supports_local_path_and_rejects_html(tmp_path: Path) -> None:
     wav_path = tmp_path / "local.wav"
     wav_path.write_bytes(make_wav_bytes(0.2))
-    result = fetch_track({"url": str(wav_path), "title": "Local"}, tmp_path / "copy")
+    result = fetch_track(
+        {"url": str(wav_path), "title": "Local"}, tmp_path / "copy", local_root=str(tmp_path)
+    )
     assert result.path.suffix == ".wav"
     assert result.mime_type == "audio/wav"
 

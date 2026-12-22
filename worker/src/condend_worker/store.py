@@ -491,6 +491,33 @@ class PostgresJobStore:
             ).fetchone()
         return str(row["status"]) if row else None
 
+    def reserve_render_redispatches(self) -> list[str]:
+        """Reserve stale, unleased render jobs for a bounded dispatch retry."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                with candidates as (
+                  select id from public.video_jobs
+                   where status in ('rendering', 'quality_check')
+                     and (lease_owner is null or lease_expires_at is null
+                          or lease_expires_at < now())
+                     and updated_at < now() - interval '5 minutes'
+                     and render_dispatch_retries < 5
+                     and (next_render_dispatch_at is null or next_render_dispatch_at <= now())
+                   order by updated_at
+                   for update skip locked
+                   limit 10
+                )
+                update public.video_jobs j
+                   set next_render_dispatch_at = now() + interval '15 minutes',
+                       render_dispatch_retries = j.render_dispatch_retries + 1
+                  from candidates c
+                 where j.id = c.id
+                returning j.id
+                """
+            ).fetchall()
+        return [str(row["id"]) for row in rows]
+
     def get_media_settings_row(self) -> dict[str, Any]:
         keys = (
             "ai",

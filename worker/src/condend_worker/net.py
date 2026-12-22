@@ -26,6 +26,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _read_limited(stream: Any, limit: int) -> bytes:
+    body = stream.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError("HTTP response exceeds size limit")
+    return body
+
+
 def http_request(
     method: str,
     url: str,
@@ -35,7 +42,10 @@ def http_request(
     timeout: float = 30.0,
     user_agent: str = "CondendBot/0.4 (media pipeline)",
     follow_redirects: bool = True,
+    max_bytes: int = 64 * 1024 * 1024,
 ) -> HttpResponse:
+    if max_bytes < 1:
+        raise ValueError("max_bytes must be positive")
     request_headers = {"User-Agent": user_agent}
     request_headers.update(headers or {})
     body: bytes | None
@@ -45,19 +55,28 @@ def http_request(
     else:
         body = data
     request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
+    # Authorization headers must never be forwarded to a redirect destination.
+    sensitive = any(
+        name.lower() in {"authorization", "proxy-authorization", "cookie"}
+        for name in request_headers
+    )
+    opener = (
+        urllib.request.urlopen
+        if follow_redirects and not sensitive
+        else urllib.request.build_opener(_NoRedirect()).open
+    )
     try:
-        opener = urllib.request.urlopen if follow_redirects else urllib.request.build_opener(
-            _NoRedirect()
-        ).open
         with opener(request, timeout=timeout) as response:
             return HttpResponse(
                 status=int(response.status),
                 headers={key.lower(): value for key, value in response.headers.items()},
-                body=response.read(),
+                body=_read_limited(response, max_bytes),
             )
     except urllib.error.HTTPError as exc:
         try:
-            payload = exc.read()
+            payload = _read_limited(exc, max_bytes)
+        except ValueError:
+            raise
         except Exception:
             payload = b""
         return HttpResponse(

@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from condend_worker.config import Settings
+from condend_worker.ingest.fetch import FetchError, fetch_url
 from condend_worker.media.config import MediaSettings
 from condend_worker.media.probe import MediaToolError, probe_media, require_tool, run_tool
-from condend_worker.net import HttpResponse, http_request
+from condend_worker.net import HttpResponse
 
 logger = logging.getLogger(__name__)
 
@@ -63,18 +64,7 @@ def select_track(job_id: str, tracks: list[dict[str, Any]]) -> dict[str, Any] | 
     return tracks[index]
 
 
-def _sniff_mime(data: bytes, header_type: str | None = None) -> str:
-    if header_type:
-        cleaned = header_type.split(";", 1)[0].strip().lower()
-        if cleaned in {
-            "audio/mpeg",
-            "audio/mp3",
-            "audio/wav",
-            "audio/x-wav",
-            "audio/mp4",
-            "audio/ogg",
-        }:
-            return cleaned
+def _sniff_mime(data: bytes) -> str:
     if data.startswith(b"ID3") or (len(data) > 1 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
         return "audio/mpeg"
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
@@ -91,7 +81,8 @@ def fetch_track(
     destination: Path,
     *,
     timeout: float = 90.0,
-    http: HTTP_CALLABLE = http_request,
+    http: HTTP_CALLABLE | None = None,
+    local_root: str | None = None,
 ) -> MusicResult:
     url = str(track.get("url") or "").strip()
     if not url:
@@ -100,21 +91,31 @@ def fetch_track(
     destination.parent.mkdir(parents=True, exist_ok=True)
     mime = "audio/mpeg"
     if url.startswith(("http://", "https://")):
-        response = http("GET", url, timeout=timeout)
+        if http is None:
+            try:
+                fetched = fetch_url(url, timeout=timeout, max_bytes=30 * 1024 * 1024)
+            except FetchError as exc:
+                raise MusicError("unduhan musik ditolak atau gagal") from exc
+            response = HttpResponse(fetched.status, {}, fetched.body)
+        else:
+            response = http("GET", url, timeout=timeout)
         if response.status != 200:
             raise MusicError(f"unduh musik HTTP {response.status} dari {url}")
         data = response.body
-        header_type = response.headers.get("content-type") if response.headers else None
         if not data:
             raise MusicError(f"track musik kosong dari {url}")
         if b"<html" in data[:200].lower():
             raise MusicError(f"URL musik mengembalikan halaman HTML, bukan audio: {url}")
-        mime = _sniff_mime(data, header_type)
+        mime = _sniff_mime(data)
     else:
-        raw_path = Path(url.removeprefix("file://"))
-        if not raw_path.is_file():
+        if not local_root:
+            raise MusicError("folder musik lokal belum diizinkan")
+        root = Path(local_root).resolve()
+        raw_path = Path(url.removeprefix("file://")).resolve()
+        if not raw_path.is_relative_to(root) or not raw_path.is_file():
             raise MusicError(f"file musik tidak ditemukan: {url}")
-        data = raw_path.read_bytes()
+        with raw_path.open("rb") as stream:
+            data = stream.read(30 * 1024 * 1024 + 1)
         mime = _sniff_mime(data)
     if len(data) > 30 * 1024 * 1024:
         raise MusicError("track musik melebihi 30 MB")
@@ -226,7 +227,7 @@ def prepare_music(
     *,
     duration_seconds: float,
     workdir: Path,
-    http: HTTP_CALLABLE = http_request,
+    http: HTTP_CALLABLE | None = None,
 ) -> MusicResult:
     tracks = configured_tracks(settings, media_settings)
     track = select_track(job_id, tracks)
@@ -238,6 +239,7 @@ def prepare_music(
                 Path(workdir) / "music-track",
                 timeout=settings.image_request_timeout_seconds,
                 http=http,
+                local_root=settings.music_local_root,
             )
             probe = probe_media(result.path)
             if not probe.get("duration_seconds") or probe["duration_seconds"] <= 0:

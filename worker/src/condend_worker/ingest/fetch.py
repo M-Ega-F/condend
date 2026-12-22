@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import socket
 import urllib.error
@@ -30,37 +31,75 @@ def _is_public_ip(value: str) -> bool:
     mapped = getattr(address, "ipv4_mapped", None)
     if mapped is not None:
         address = mapped
-    return not (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_reserved
-        or address.is_unspecified
-    )
+    return address.is_global and not address.is_multicast
+
+
+def _public_addresses(host: str, port: int) -> list[str]:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise FetchError(f"cannot resolve host {host}: {exc}") from exc
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+    if not addresses or any(not _is_public_ip(address) for address in addresses):
+        raise FetchError(f"host {host} resolves to a blocked address")
+    return addresses
 
 
 def validate_url(url: str) -> str:
     """Reject non-http(s) URLs, credentials, and hosts resolving to private IPs."""
-    parts = urllib.parse.urlsplit(url.strip())
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError as exc:
+        raise FetchError("invalid URL") from exc
     if parts.scheme not in ("http", "https"):
         raise FetchError(f"unsupported URL scheme: {parts.scheme or '(none)'}")
     if not parts.hostname:
         raise FetchError("URL has no host")
-    if parts.username or parts.password:
+    if parts.username is not None or parts.password is not None:
         raise FetchError("URL must not contain credentials")
     host = parts.hostname
     try:
-        infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise FetchError(f"cannot resolve host {host}: {exc}") from exc
-    addresses = {info[4][0] for info in infos}
-    if not addresses:
-        raise FetchError(f"host {host} resolved to no address")
-    blocked = sorted(address for address in addresses if not _is_public_ip(address))
-    if blocked:
-        raise FetchError(f"host {host} resolves to blocked address(es): {', '.join(blocked)}")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as exc:
+        raise FetchError("invalid URL port") from exc
+    _public_addresses(host, port)
     return parts.geturl()
+
+
+def _connect_public(host: str, port: int, timeout: float) -> socket.socket:
+    # Connect to the validated address itself to prevent DNS rebinding.
+    last_error: OSError | None = None
+    for address in _public_addresses(host, port):
+        try:
+            return socket.create_connection((address, port), timeout)
+        except OSError as exc:
+            last_error = exc
+    raise last_error or OSError("connection failed")
+
+
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        self.sock = _connect_public(self.host, self.port, self.timeout)
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        sock = _connect_public(self.host, self.port, self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):  # type: ignore[no-untyped-def]
+        return self.do_open(_PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):  # type: ignore[no-untyped-def]
+        return self.do_open(_PublicHTTPSConnection, req, context=self._context)
 
 
 class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -87,7 +126,9 @@ def fetch_url(
 ) -> FetchResult:
     target = validate_url(url)
     redirects = _ValidatedRedirectHandler(max_redirects)
-    opener = urllib.request.build_opener(redirects)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _PublicHTTPHandler(), _PublicHTTPSHandler(), redirects
+    )
     request = urllib.request.Request(
         target,
         headers={"User-Agent": user_agent, "Accept": "*/*"},

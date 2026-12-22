@@ -13,6 +13,7 @@ from condend_worker.db import JobStore
 from condend_worker.health import HealthServer
 from condend_worker.ingest.runner import run_queued
 from condend_worker.ingest.store import PostgresIngestionStore
+from condend_worker.ops.render_trigger import trigger_render_job
 from condend_worker.pipeline.retention import run_retention_cleanup
 from condend_worker.reliability import production_pause_reason
 from condend_worker.runner import JobRunner
@@ -140,13 +141,20 @@ def serve(settings: Settings, *, once: bool = False) -> int:
     pool = create_pool(settings)
     ingestion_store = PostgresIngestionStore(pool)
     store = PostgresJobStore(pool)
-    state: dict[str, object] = {"last_retention": 0.0, "storage": None}
+    state: dict[str, object] = {"last_retention": 0.0, "last_dispatch_check": 0.0, "storage": None}
 
     def maintenance() -> None:
+        now = time.monotonic()
+        if settings.github_render_repository and settings.github_render_token:
+            last_check = float(state["last_dispatch_check"] or 0.0)
+            if not last_check or now - last_check >= 60:
+                state["last_dispatch_check"] = now
+                if production_pause_reason(store) is None:
+                    for job_id in store.reserve_render_redispatches():
+                        trigger_render_job(settings, condend_job_id=job_id)
         interval = settings.retention_check_interval_seconds
         if interval <= 0:
             return
-        now = time.monotonic()
         last = float(state["last_retention"] or 0.0)
         if last and now - last < interval:
             return

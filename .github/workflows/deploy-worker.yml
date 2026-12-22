@@ -12,6 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -23,6 +24,25 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push')
     steps:
+      - name: Verify current main commit passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/${REPOSITORY}/commits/main" --jq '.sha')
+          if [ "${current}" != "${EXPECTED_SHA}" ]; then
+            echo "::error::main sudah berubah sejak CI dijalankan."
+            exit 1
+          fi
+          passed=$(gh api "repos/${REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&head_sha=${EXPECTED_SHA}&event=push" \
+            --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
+          if [ "${passed}" -eq 0 ]; then
+            echo "::error::Commit main belum lulus CI."
+            exit 1
+          fi
+
       - name: Check Northflank configuration
         env:
           NORTHFLANK_API_TOKEN: ${{ secrets.NORTHFLANK_API_TOKEN }}

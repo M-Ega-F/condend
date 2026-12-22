@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     piper_executable: str | None = None
     piper_model_path: str | None = None
     music_track_urls: list[str] = Field(default_factory=list)
+    music_local_root: str | None = None
 
     # -- Phase 4 rendering / orchestration -------------------------------
     render_fonts_dir: str | None = None

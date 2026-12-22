@@ -26,7 +26,9 @@ def load_prompt(version: str, stage: str) -> str:
 
 
 def render_prompt(template: str, **values: str) -> str:
-    rendered = template
-    for key, value in values.items():
-        rendered = rendered.replace("{{" + key + "}}", value)
-    return rendered
+    # Substitute only placeholders in the template, never inside article data.
+    return re.sub(
+        r"\{\{([a-z_]+)\}\}",
+        lambda match: values.get(match.group(1), match.group(0)),
+        template,
+    )
