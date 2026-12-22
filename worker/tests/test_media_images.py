@@ -87,7 +87,7 @@ def test_workers_ai_provider_posts_and_decodes_image() -> None:
     assert call["method"] == "POST"
     assert str(call["url"]).endswith("/accounts/acct/ai/run/@cf/black-forest-labs/flux-1-schnell")
     assert call["headers"] == {"Authorization": "Bearer token"}
-    assert call["data"] == {"prompt": "kantor", "steps": 6, "seed": 42}
+    assert call["data"] == {"prompt": "kantor", "steps": 6}
 
 
 def test_workers_ai_provider_requires_credentials() -> None:
@@ -182,6 +182,30 @@ def test_fallback_provider_retries_then_uses_second_provider() -> None:
     assert len(errors) == 2
     assert "workers_ai attempt 1" in errors[0]
     assert sleeps == [0.5]
+
+
+def test_fallback_waits_for_retry_hint_before_next_attempt() -> None:
+    provider = StubImageProvider(
+        name="pollinations",
+        fail_times=1,
+        fail_message="Pollinations HTTP 402: Free limit reached. Retry after 38s",
+    )
+    sleeps: list[float] = []
+
+    image, errors = generate_image_with_fallback(
+        [provider],
+        prompt="p",
+        negative_prompt="n",
+        width=1080,
+        height=1920,
+        seed=1,
+        attempts_per_provider=2,
+        sleep=sleeps.append,
+    )
+
+    assert image.provider == "pollinations"
+    assert len(errors) == 1
+    assert sleeps == [39.0]
 
 
 def test_fallback_provider_raises_after_all_attempts_fail() -> None:

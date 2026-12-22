@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 HTTP_CALLABLE = Callable[..., HttpResponse]
 PROMPT_MAX_CHARS = 2000
+RETRY_HINT_PATTERN = re.compile(r"retry after (\d+)s", re.IGNORECASE)
+MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
 
 
 class ImageGenerationError(Exception):
@@ -153,7 +155,7 @@ class WorkersAIImageProvider(ImageProvider):
             "POST",
             url,
             headers={"Authorization": f"Bearer {self._api_token}"},
-            data={"prompt": prompt, "steps": self._steps, "seed": int(seed)},
+            data={"prompt": prompt, "steps": self._steps},
             timeout=self._timeout,
         )
         if response.status != 200:
@@ -287,6 +289,14 @@ def build_image_provider(
     raise ImageGenerationError(f"provider gambar tidak dikenal: {name}")
 
 
+def _rate_limit_wait_seconds(message: str) -> float | None:
+    """Return the provider's requested wait when a rate-limit hint is present."""
+    match = RETRY_HINT_PATTERN.search(message)
+    if not match:
+        return None
+    return min(float(match.group(1)), MAX_RATE_LIMIT_WAIT_SECONDS)
+
+
 def generate_image_with_fallback(
     providers: list[ImageProvider],
     *,
@@ -317,7 +327,8 @@ def generate_image_with_fallback(
                     extra={"provider": provider.name, "attempt": attempt + 1, "error": str(exc)},
                 )
                 if attempt + 1 < attempts_per_provider:
-                    sleep(0.5 * (attempt + 1))
+                    wait = _rate_limit_wait_seconds(str(exc))
+                    sleep(wait + 1.0 if wait is not None else 0.5 * (attempt + 1))
     raise ImageGenerationError("; ".join(errors[-4:]) or "tidak ada provider gambar")
 
 
