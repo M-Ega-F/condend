@@ -158,3 +158,123 @@ export async function queueImportAction(
     message: `Impor historis ${rangeFrom} sampai ${rangeTo} dikirim ke antrean. Maksimal 5 artikel per hari WIB.`,
   };
 }
+
+export async function enqueueJobAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const articleId = String(formData.get("article_id") ?? "");
+  if (!articleId) {
+    return;
+  }
+  const { data: existing, error: lookupError } = await supabase
+    .from("video_jobs")
+    .select("id")
+    .eq("article_id", articleId)
+    .not("status", "in", "(completed,failed,cancelled)")
+    .limit(1)
+    .maybeSingle();
+  if (lookupError) {
+    throw new Error(describeDbError(lookupError.message));
+  }
+  if (!existing) {
+    const { error } = await supabase.from("video_jobs").insert({ article_id: articleId });
+    if (error) {
+      throw new Error(describeDbError(error.message));
+    }
+  }
+  revalidateDashboard();
+}
+
+export async function approveContentAction(formData: FormData): Promise<void> {
+  const { supabase, userId } = await requireAdmin();
+  const jobId = String(formData.get("job_id") ?? "");
+  const scriptId = String(formData.get("script_id") ?? "");
+  if (!jobId || !scriptId) {
+    return;
+  }
+  const script = await supabase
+    .from("video_scripts")
+    .update({
+      status: "approved",
+      approved_by: userId,
+      approved_at: new Date().toISOString(),
+    })
+    .eq("id", scriptId);
+  if (script.error) {
+    throw new Error(describeDbError(script.error.message));
+  }
+  const job = await supabase
+    .from("video_jobs")
+    .update({
+      status: "approved",
+      current_stage: "approved",
+      progress: 100,
+      lease_owner: null,
+      lease_expires_at: null,
+    })
+    .eq("id", jobId);
+  if (job.error) {
+    throw new Error(describeDbError(job.error.message));
+  }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+export async function rejectScriptAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const jobId = String(formData.get("job_id") ?? "");
+  const scriptId = String(formData.get("script_id") ?? "");
+  if (!jobId || !scriptId) {
+    return;
+  }
+  const script = await supabase
+    .from("video_scripts")
+    .update({ status: "rejected" })
+    .eq("id", scriptId);
+  if (script.error) {
+    throw new Error(describeDbError(script.error.message));
+  }
+  const job = await supabase
+    .from("video_jobs")
+    .update({
+      status: "queued",
+      current_stage: "script_generating",
+      progress: 0,
+      last_error: null,
+      lease_owner: null,
+      lease_expires_at: null,
+    })
+    .eq("id", jobId);
+  if (job.error) {
+    throw new Error(describeDbError(job.error.message));
+  }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+export async function regenerateStoryboardAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const jobId = String(formData.get("job_id") ?? "");
+  if (!jobId) {
+    return;
+  }
+  const scenes = await supabase.from("video_scenes").delete().eq("job_id", jobId);
+  if (scenes.error) {
+    throw new Error(describeDbError(scenes.error.message));
+  }
+  const job = await supabase
+    .from("video_jobs")
+    .update({
+      status: "queued",
+      current_stage: "storyboard_generating",
+      progress: 0,
+      last_error: null,
+      lease_owner: null,
+      lease_expires_at: null,
+    })
+    .eq("id", jobId);
+  if (job.error) {
+    throw new Error(describeDbError(job.error.message));
+  }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}

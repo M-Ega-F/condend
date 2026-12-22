@@ -1,6 +1,6 @@
 # Condend Worker
 
-Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`.
+Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`. Fase 3 menambahkan mesin konten AI: analisis artikel dan eligibility, script berversi, storyboard tervalidasi, prompt berversi untuk Gemini, serta gerbang review admin.
 
 Semua layanan berjalan di cloud. Tidak ada Supabase lokal atau server lokal yang dibutuhkan; Docker hanya dipakai untuk membangun image worker saat deploy.
 
@@ -15,8 +15,9 @@ worker/
 │  ├─ runner.py         # JobRunner (smoke handler Fase 1) + LeaseKeeper
 │  ├─ service.py        # WorkerService loop (serve / --once)
 │  ├─ health.py         # GET /healthz, GET /readyz di $PORT
+│  ├─ ai/               # Fase 3: skema, prompt berversi, klien Gemini
 │  ├─ ingest/           # Fase 2: fetch SSRF-safe, feed, sitemap, dedupe, ekstraksi, runner, store
-│  ├─ pipeline/         # rss_poll.py (Fase 2), render.py (Fase 4)
+│  ├─ pipeline/         # rss_poll.py, ai_content.py, enqueue.py, render.py (Fase 4)
 │  └─ ops/r2_setup.py   # buat bucket R2 + CORS + lifecycle
 ├─ tests/               # unit test + integration test (opt-in ke DB cloud)
 ├─ Dockerfile           # image python:3.12-slim + uv (non-root)
@@ -32,6 +33,7 @@ Salin `worker/.env.example` ke `worker/.env` (hanya untuk lokal) atau isi enviro
 | `SUPABASE_DB_URL` | Connection string Postgres Supabase Cloud dari Project Settings → Database. Pakai **session pooler** (port 5432) atau direct connection, bukan transaction pooler. Tambahkan `?sslmode=require`. |
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` (untuk adapter REST/RPC fase berikutnya). |
 | `SUPABASE_SERVICE_ROLE_KEY` | Service role key, hanya disimpan di worker. Jangan pernah diekspos ke dashboard atau browser. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Kunci Gemini free tier dan nama model (default `gemini-2.5-flash`). `app_settings.ai.text_model` menimpa nama model saat runtime. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 (dipakai `r2-setup`, pipeline media mulai Fase 4). |
 | `R2_ALLOWED_ORIGINS` | JSON array origin dashboard, contoh `["https://condend.vercel.app"]`. Tanpa wildcard. |
 | `RSS_USER_AGENT`, `RSS_REQUEST_TIMEOUT_SECONDS`, `RSS_MAX_FEED_BYTES`, `RSS_MAX_ARTICLE_BYTES`, `RSS_MAX_REDIRECTS` | Batas fetch RSS/artikel: timeout default 20 detik, ukuran feed 5 MB, artikel 8 MB, maksimal 5 redirect. |
@@ -58,6 +60,8 @@ uv run pytest                                  # unit test (tanpa database)
 uv run ruff check .
 uv run pytest -m integration                   # opsional: butuh CONDEND_INTEGRATION_DB_URL
 uv run condend-worker serve --once             # klaim & proses maksimal 1 job lalu keluar
+uv run condend-worker enqueue --article-id <uuid>  # antrekan job produksi untuk artikel
+uv run condend-worker enqueue --article-id <uuid> --mode manual_clips
 uv run condend-worker rss-poll                 # polling harian: ambil maks 5 artikel hari ini (WIB)
 uv run condend-worker rss-poll --manual        # tandai run sebagai trigger manual
 uv run condend-worker rss-poll --historical --from 2026-12-15 --to 2026-12-16
@@ -111,3 +115,14 @@ Perintah ini membuat bucket jika belum ada, memasang CORS (hanya origin dashboar
 - Fetch: hanya http/https, tanpa credential di URL, host harus resolve ke IP publik (loopback/private/link-local/metadata ditolak), redirect divalidasi, dengan timeout dan batas ukuran.
 - Impor historis menemukan artikel dari sitemap berita situs (`sitemap_url` atau `<website_url>/sitemap.xml`). Batas arsip yang terdeteksi dicatat di `rss_sources.archive_oldest_at`, dan item di luar ketersediaan arsip tidak diklaim.
 - Permintaan manual dan impor historis dari dashboard masuk sebagai baris `ingestion_runs` berstatus `queued`; worker `serve` mengklaimnya lewat `claim_ingestion_run`.
+
+## Mesin konten AI (Fase 3)
+
+- `condend-worker enqueue --article-id <uuid>` (atau tombol "Antrekan produksi" di halaman Artikel) membuat job `video_jobs` bila belum ada job terbuka.
+- Worker memproses job bertahap: `analyzing` -> `script_generating` -> `storyboard_generating` -> `awaiting_review` (atau `approved` bila `approval_required` dimatikan).
+- Gemini dipanggil dengan structured output (Pydantic schema) dan `prompt_version` dari `app_settings.ai.prompt_version`. Output divalidasi; kegagalan memicu satu kali regenerasi dengan instruksi perbaikan, lalu job ditandai gagal.
+- Eligibility menggabungkan jawaban model dan ambang `app_settings.eligibility_min_score` (default 60). Artikel ditolak tidak menghasilkan script.
+- Script disimpan di `video_scripts` dengan versi baru setiap regenerasi (versi lama tidak dihapus). Storyboard disimpan di `video_scenes` dan divalidasi: 3-6 scene, total 45-90 detik, narasi/subtitle/prompt wajib ada, tipe visual sesuai mode produksi.
+- Mode `manual_clips` juga mengisi `prompt_pack` per scene untuk Fase 5.
+- Review admin di `/antrean/<job-id>`: setujui (job menjadi `approved`), buat ulang script (script ditolak, job kembali `queued`), atau buat ulang storyboard (scene dihapus, job kembali `queued`).
+- Prompt aktif ada di `src/condend_worker/ai/prompts/<versi>/`; lihat `prompts/README.md` di akar repo.

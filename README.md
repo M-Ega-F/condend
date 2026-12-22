@@ -2,12 +2,12 @@
 
 Otomasi RSS ke video vertikal 9:16 yang berjalan sepenuhnya di cloud dengan layanan free tier. Artikel dari feed RSS diolah menjadi analisis, script, storyboard, gambar AI, suara, subtitle, lalu dirender menjadi MP4 1080x1920 di worker Python.
 
-Status saat ini: **Fase 1 (Foundation) dan Fase 2 (RSS & Article Infrastructure) selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, polling RSS nyata, impor historis, test worker, dashboard dengan data uji). Provisioning cloud belum dijalankan karena menunggu kredensial milik Anda; ikuti urutan di bawah.
+Status saat ini: **Fase 1 (Foundation), Fase 2 (RSS & Article Infrastructure), dan Fase 3 (AI Content Engine) selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, polling RSS nyata, impor historis, pipeline AI dengan generator tiruan, test worker, dashboard). Provisioning cloud belum dijalankan penuh karena menunggu kredensial milik Anda; ikuti urutan di bawah.
 
 - `PRD.md`: sumber kebenaran produk (v2.0)
 - `DESIGN.md`: arah visual dashboard "Meja redaksi terang"
 - `worker/README.md`: detail worker, perintah, dan deploy Northflank
-- `prompts/README.md`: aturan versioning prompt AI
+- `prompts/README.md`: lokasi dan aturan versioning prompt AI (berkas aktif ada di paket worker)
 
 ## Arsitektur singkat
 
@@ -17,7 +17,7 @@ Status saat ini: **Fase 1 (Foundation) dan Fase 2 (RSS & Article Infrastructure)
 | Worker | Northflank Sandbox (Python 3.12) | Service `condend-worker serve` (always-on, juga memproses permintaan manual dashboard), job `rss-poll` (cron harian 06:00 WIB), job `render` (one-off) |
 | Media | Cloudflare R2 | Video, gambar, audio, subtitle, thumbnail |
 | Dashboard | Vercel Hobby (Next.js 16) | Halaman Ringkasan, Sumber, Artikel, Antrean, Aktivitas |
-| AI teks | Google Gemini (Fase 3) | Analisis artikel, script, storyboard |
+| AI teks | Google Gemini free tier | Analisis artikel, eligibility, script, storyboard (Fase 3) |
 | Gambar AI | Cloudflare Workers AI FLUX schnell, fallback Pollinations (Fase 4) | Visual scene |
 | Suara | Edge TTS, fallback Piper/Kokoro (Fase 4) | Narasi |
 | Render | ffmpeg + libass di job `render` (Fase 4) | MP4 9:16 |
@@ -84,8 +84,8 @@ pnpm worker:test
 1. Buat project Supabase Cloud (region terdekat, misalnya Singapore).
 2. Terapkan migrasi, pilih salah satu:
    - CLI: `pnpm exec supabase login` (atau set `SUPABASE_ACCESS_TOKEN`), lalu `pnpm exec supabase link --project-ref <ref>` dan `pnpm exec supabase db push`.
-   - SQL Editor: jalankan `supabase/migrations/20261221090001_init_schema.sql` sampai `20261222090001_phase2_ingestion.sql` berurutan.
-   Migrasi idempoten dan aman diulang. Seed `0004` memakai `on conflict do nothing`, jadi daftar admin tidak tertimpa saat push ulang. Migrasi Fase 2 menambahkan tabel `ingestion_runs`, kolom ingest pada `rss_sources`/`articles`, fungsi `claim_ingestion_run`, seed sumber CNBC Indonesia, dan setting `daily_article_cap` (5).
+   - SQL Editor: jalankan `supabase/migrations/20261221090001_init_schema.sql` sampai `20261222090002_phase3_ai_content.sql` berurutan.
+   Migrasi idempoten dan aman diulang. Seed `0004` memakai `on conflict do nothing`, jadi daftar admin tidak tertimpa saat push ulang. Migrasi Fase 2 menambahkan tabel `ingestion_runs`, kolom ingest pada `rss_sources`/`articles`, fungsi `claim_ingestion_run`, seed sumber CNBC Indonesia, dan setting `daily_article_cap` (5). Migrasi Fase 3 menambahkan status job `approved`, kolom model/prompt pada `video_scripts`, `rejection_reason`, `asset_requirements`, dan setting `eligibility_min_score` (60).
 3. Catat dari Project Settings → API:
    - Project URL dan anon/publishable key untuk dashboard.
    - Service role key hanya untuk worker.
@@ -138,6 +138,8 @@ uv run condend-worker r2-setup             # buat bucket, CORS, lifecycle
 | `SUPABASE_DB_URL` | connection string session pooler Supabase Cloud, `?sslmode=require` |
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | service role key |
+| `GEMINI_API_KEY` | kunci Gemini free tier (Fase 3) |
+| `GEMINI_MODEL` | opsional, default `gemini-2.5-flash` |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | kredensial R2 |
 | `R2_ALLOWED_ORIGINS` | `["https://<domain-vercel>"]` |
 
@@ -182,6 +184,15 @@ Detail perintah worker dan integration test ada di `worker/README.md`.
 | Tidak ada entri duplikat | Unique `canonical_url`/`normalized_url` plus cek content hash/guid dan flag near-duplicate | Terverifikasi lokal (run ulang mengimpor 0) |
 | Kegagalan ekstraksi tercatat | `articles.extraction_error`, status `extraction_failed`, dan `workflow_logs` | Terverifikasi lewat unit test; cloud menunggu kredensial |
 
+## Verifikasi kriteria penerimaan Fase 3
+
+| Kriteria PRD | Cara verifikasi | Status |
+|---|---|---|
+| Artikel eligible menghasilkan script individual | Antrekan artikel di halaman Artikel atau `condend-worker enqueue --article-id <uuid>`, lalu jalankan `serve --once` dengan `GEMINI_API_KEY` | Terverifikasi lokal dengan generator tiruan; uji Gemini asli menunggu `GEMINI_API_KEY` |
+| Script dan storyboard mengikuti struktur wajib | Validasi worker: hook/konteks/cerita/fakta/penutup, 3-6 scene, total 45-90 detik | Terverifikasi lewat unit test dan halaman review `/antrean/<id>` |
+| Output tidak valid ditolak/diregenerasi | Satu kali regenerasi dengan instruksi perbaikan, lalu job gagal | Terverifikasi lewat unit test |
+| Sumber asli tetap terlacak | `article_analysis.article_id`, `video_scripts.article_id`, `video_scenes.job_id`, `model` dan `prompt_version` tercatat | Terverifikasi secara skema dan UI review |
+
 ## Keamanan
 
 - `SUPABASE_SERVICE_ROLE_KEY` dan kredensial R2 hanya di secret worker/Northflank. Jangan pernah menaruhnya di `NEXT_PUBLIC_*`, repo, atau pesan.
@@ -191,6 +202,6 @@ Detail perintah worker dan integration test ada di `worker/README.md`.
 
 ## Cakupan
 
-Sudah ada: monorepo, migrasi schema + RPC antrean video dan ingestion + RLS, dashboard admin (login, Ringkasan, Sumber, Artikel, Antrean dengan filter, Aktivitas, tema terang/gelap), worker (loop klaim job, heartbeat lease, health endpoint, CLI `rss-poll`/`render`/`r2-setup`), polling RSS dengan batas 5 artikel per hari WIB, impor historis dari sitemap, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, CI, dan workflow deploy worker.
+Sudah ada: monorepo, migrasi schema + RPC antrean video dan ingestion + RLS, dashboard admin (login, Ringkasan, Sumber, Artikel, Antrean dengan filter dan detail review, Aktivitas, tema terang/gelap), worker (loop klaim job, heartbeat lease, health endpoint, CLI `rss-poll`/`enqueue`/`render`/`r2-setup`), polling RSS dengan batas 5 artikel per hari WIB, impor historis dari sitemap, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, mesin konten AI Gemini (analisis, eligibility, script berversi, storyboard tervalidasi, prompt pack), CI, dan workflow deploy worker.
 
-Belum dibangun (Fase 3 sampai 6, lihat `PRD.md`): mesin AI Gemini, pipeline media Full Auto, unggah klip Semi Auto, render ffmpeg, QC, library video, kuota, dan halaman pengaturan.
+Belum dibangun (Fase 4 sampai 6, lihat `PRD.md`): pipeline media Full Auto (gambar AI, TTS, subtitle, musik, render ffmpeg, QC, library), unggah klip Semi Auto, kuota, dan halaman pengaturan.

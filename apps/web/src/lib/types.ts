@@ -13,6 +13,7 @@ export type JobStatus =
   | "audio_generating"
   | "rendering"
   | "quality_check"
+  | "approved"
   | "completed"
   | "failed"
   | "retry_scheduled"
@@ -74,6 +75,7 @@ export type ArticleRow = {
   near_duplicate_of: string | null;
   discovered_at: string;
   sourceName: string | null;
+  openJobId: string | null;
 };
 
 export type IngestionRunRow = {
@@ -93,6 +95,75 @@ export type IngestionRunRow = {
   created_at: string;
   finished_at: string | null;
   sourceName: string | null;
+};
+
+export type ScriptStatus = "draft" | "approved" | "rejected";
+
+export type EligibilityStatus = "pending" | "eligible" | "rejected";
+
+export type VisualType = "ai_image" | "motion_graphic" | "manual_clip";
+
+export type JobDetail = JobRow & {
+  articleTitle: string | null;
+  articleUrl: string | null;
+};
+
+export type AnalysisRow = {
+  id: string;
+  article_id: string;
+  model: string;
+  prompt_version: string;
+  topic: string | null;
+  summary: string | null;
+  main_facts: string[];
+  entities: string[];
+  dates_numbers: string[];
+  story_angle: string | null;
+  quality_score: number | null;
+  eligibility_score: number | null;
+  eligibility_status: EligibilityStatus;
+  estimated_duration_seconds: number | null;
+  rejection_reason: string | null;
+  created_at: string;
+};
+
+export type ScriptRow = {
+  id: string;
+  article_id: string;
+  job_id: string | null;
+  version: number;
+  status: ScriptStatus;
+  language: string;
+  tone: string;
+  hook: string;
+  context: string | null;
+  main_story: string | null;
+  supporting_facts: string[];
+  closing: string | null;
+  full_text: string;
+  word_count: number | null;
+  estimated_duration_seconds: number | null;
+  model: string | null;
+  prompt_version: string | null;
+  approved_at: string | null;
+  created_at: string;
+};
+
+export type SceneRow = {
+  id: string;
+  job_id: string;
+  scene_order: number;
+  duration_seconds: number | string;
+  narration: string | null;
+  subtitle_text: string | null;
+  visual_type: VisualType;
+  visual_prompt: string | null;
+  negative_prompt: string | null;
+  motion_preset: string | null;
+  transition: string | null;
+  asset_requirements: string | null;
+  prompt_pack: Record<string, unknown> | null;
+  generation_status: string;
 };
 
 export type JobRow = {

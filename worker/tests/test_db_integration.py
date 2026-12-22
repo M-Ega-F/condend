@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from condend_worker.config import Settings
 from condend_worker.runner import JobRunner
 from condend_worker.store import PostgresJobStore, create_pool
+from tests.fakes import FakeGenerator
 
 DB_URL = os.environ.get("CONDEND_INTEGRATION_DB_URL")
 
@@ -233,6 +234,7 @@ def test_worker_store_end_to_end_against_postgres() -> None:
             worker_id=settings.worker_id,
             lease_seconds=settings.worker_lease_seconds,
             heartbeat_interval_seconds=settings.worker_heartbeat_interval_seconds,
+            generator=FakeGenerator(),
         )
         assert runner.process(claimed) is True
 
@@ -251,17 +253,28 @@ def test_worker_store_end_to_end_against_postgres() -> None:
                 """,
                 (job_id,),
             ).fetchall()
+            analysis_count = check_conn.execute(
+                "select count(*) as n from public.article_analysis where article_id = %s",
+                (article_id,),
+            ).fetchone()["n"]
+            script_count = check_conn.execute(
+                "select count(*) as n from public.video_scripts where article_id = %s",
+                (article_id,),
+            ).fetchone()["n"]
+            scene_count = check_conn.execute(
+                "select count(*) as n from public.video_scenes where job_id = %s",
+                (job_id,),
+            ).fetchone()["n"]
 
-        assert row["status"] == "completed"
-        assert row["current_stage"] == "completed"
-        assert row["progress"] == 100
+        assert row["status"] == "awaiting_review"
+        assert row["current_stage"] == "awaiting_review"
+        assert row["progress"] == 90
         assert row["lease_owner"] is None
         assert row["lease_expires_at"] is None
-        assert row["completed_at"] is not None
-        assert [(log["stage"], log["level"]) for log in logs] == [
-            ("foundation_smoke", "info"),
-            ("completed", "info"),
-        ]
+        assert [(log["stage"], log["level"]) for log in logs] == [("awaiting_review", "info")]
+        assert analysis_count == 1
+        assert script_count == 1
+        assert scene_count == 3
     finally:
         pool.close()
         with psycopg.connect(DB_URL, autocommit=True) as cleanup:

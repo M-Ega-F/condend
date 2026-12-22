@@ -5,7 +5,7 @@ import uuid
 
 from condend_worker.config import Settings
 from condend_worker.service import WorkerService
-from tests.fakes import FakeStore
+from tests.fakes import FakeGenerator, FakeStore
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -19,21 +19,26 @@ def make_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **defaults)  # type: ignore[arg-type]
 
 
-def make_job() -> dict[str, object]:
+def make_job(article_id: str) -> dict[str, object]:
     return {
         "id": str(uuid.uuid4()),
-        "article_id": str(uuid.uuid4()),
+        "article_id": article_id,
         "production_mode": "auto",
         "priority": 0,
     }
 
 
 def test_once_processes_single_job_and_exits() -> None:
-    store = FakeStore([make_job(), make_job()])
-    service = WorkerService(make_settings(), store, start_health_server=False)
+    store = FakeStore()
+    assert store.article is not None
+    article_id = store.article["id"]
+    store.jobs = [make_job(article_id), make_job(article_id)]
+    service = WorkerService(
+        make_settings(), store, start_health_server=False, generator=FakeGenerator()
+    )
 
     assert service.run(once=True) == 0
-    assert len(store.completed) == 1
+    assert store.job_updates[-1][0] == "awaiting_review"
     assert len(store.jobs) == 1
 
 

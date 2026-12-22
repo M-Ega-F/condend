@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None
 
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-2.5-flash"
+
     port: int = Field(default=8000, ge=1, le=65535)
     worker_health_host: str = "0.0.0.0"
     worker_id: str = Field(default_factory=default_worker_id)

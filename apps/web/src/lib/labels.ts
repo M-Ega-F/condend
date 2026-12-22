@@ -1,12 +1,15 @@
 import type {
   ArticleStatus,
+  EligibilityStatus,
   ExtractionStatus,
   IngestionRunStatus,
   IngestionTrigger,
   JobStatus,
   LogLevel,
   ProductionMode,
+  ScriptStatus,
   SourceHealth,
+  VisualType,
 } from "./types";
 
 export type Tone = "neutral" | "active" | "attention" | "danger" | "done";
@@ -32,6 +35,7 @@ export const JOB_STATUS_META: Record<JobStatus, { label: string; tone: Tone }> =
   audio_generating: { label: "Membuat suara", tone: "active" },
   rendering: { label: "Merender video", tone: "active" },
   quality_check: { label: "Pemeriksaan kualitas", tone: "active" },
+  approved: { label: "Disetujui, siap produksi", tone: "done" },
   completed: { label: "Selesai", tone: "done" },
   failed: { label: "Gagal", tone: "danger" },
   retry_scheduled: { label: "Dijadwalkan ulang", tone: "attention" },
@@ -75,6 +79,7 @@ export const RUNNING_STATUSES: readonly JobStatus[] = [
   "audio_generating",
   "rendering",
   "quality_check",
+  "approved",
 ];
 
 export const FINISHED_STATUSES: readonly JobStatus[] = ["completed", "cancelled"];
@@ -141,4 +146,25 @@ export const INGESTION_RUN_STATUS_META: Record<IngestionRunStatus, { label: stri
   completed: { label: "Selesai", tone: "done" },
   failed: { label: "Gagal", tone: "danger" },
   cancelled: { label: "Dibatalkan", tone: "neutral" },
+};
+
+export const SCRIPT_STATUS_META: Record<ScriptStatus, { label: string; tone: Tone }> = {
+  draft: { label: "Draf, menunggu review", tone: "attention" },
+  approved: { label: "Disetujui", tone: "done" },
+  rejected: { label: "Ditolak", tone: "danger" },
+};
+
+export const ELIGIBILITY_STATUS_META: Record<
+  EligibilityStatus,
+  { label: string; tone: Tone }
+> = {
+  pending: { label: "Menunggu analisis", tone: "neutral" },
+  eligible: { label: "Layak diproduksi", tone: "done" },
+  rejected: { label: "Ditolak", tone: "danger" },
+};
+
+export const VISUAL_TYPE_LABEL: Record<VisualType, string> = {
+  ai_image: "Gambar AI",
+  motion_graphic: "Motion graphic",
+  manual_clip: "Klip manual",
 };

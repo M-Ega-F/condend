@@ -6,6 +6,7 @@ import threading
 from collections.abc import Callable
 from types import FrameType
 
+from condend_worker.ai.gemini import StructuredGenerator
 from condend_worker.config import Settings
 from condend_worker.db import JobStore
 from condend_worker.health import HealthServer
@@ -27,6 +28,7 @@ class WorkerService:
         *,
         start_health_server: bool = True,
         ingestion_handler: Callable[[], bool] | None = None,
+        generator: StructuredGenerator | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
@@ -36,7 +38,8 @@ class WorkerService:
             worker_id=settings.worker_id,
             lease_seconds=settings.worker_lease_seconds,
             heartbeat_interval_seconds=settings.worker_heartbeat_interval_seconds,
-            smoke_delay_seconds=settings.worker_smoke_delay_seconds,
+            settings=settings,
+            generator=generator,
         )
         self._stop = threading.Event()
         self._health: HealthServer | None = None

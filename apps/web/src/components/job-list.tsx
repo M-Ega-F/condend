@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { formatDateTime, shortId } from "@/lib/format";
 import { PRODUCTION_MODE_LABEL } from "@/lib/labels";
 import type { JobListItem } from "@/lib/queries";
@@ -30,7 +32,12 @@ export function JobList({ jobs }: { jobs: JobListItem[] }) {
                 </span>
               </div>
               <p className="mt-2 break-words font-serif text-xl leading-snug font-medium text-ink">
-                {title}
+                <Link
+                  href={`/antrean/${job.id}`}
+                  className="motion-safe-color underline decoration-transparent underline-offset-4 hover:decoration-rule-strong active:text-accent"
+                >
+                  {title}
+                </Link>
               </p>
               <p className="mt-1 text-sm text-muted">
                 Tahap <span className="font-mono text-xs text-ink">{job.current_stage || "belum ada"}</span>

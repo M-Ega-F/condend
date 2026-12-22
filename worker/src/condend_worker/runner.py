@@ -2,15 +2,24 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Mapping
 from typing import Any
 
+from condend_worker.ai.gemini import StructuredGenerator, build_generator
+from condend_worker.config import Settings
 from condend_worker.db import JobStore
+from condend_worker.pipeline.ai_content import (
+    ContentSettings,
+    analyze_article,
+    generate_script,
+    generate_storyboard,
+)
 
 logger = logging.getLogger(__name__)
 
-SMOKE_STAGE = "foundation_smoke"
+
+class PipelineError(Exception):
+    """Raised when a job cannot run the content pipeline."""
 
 
 class LeaseKeeper:
@@ -31,9 +40,7 @@ class LeaseKeeper:
         self._lease_seconds = lease_seconds
         self._interval_seconds = interval_seconds
         self._stop = threading.Event()
-        self._thread = threading.Thread(
-            target=self._run, name=f"lease-{job_id[:8]}", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, name=f"lease-{job_id[:8]}", daemon=True)
 
     def start(self) -> None:
         if self._interval_seconds > 0:
@@ -62,11 +69,10 @@ class LeaseKeeper:
 
 
 class JobRunner:
-    """Executes a claimed job.
+    """Executes the Phase 3 AI content stages for a claimed job.
 
-    Phase 1 intentionally ships a smoke handler only: it records progress and
-    completes the job so claim/lease/logging can be verified end to end. The
-    pipeline dispatcher replaces ``_execute`` from Phase 2 onward.
+    Stages: analyzing -> script_generating -> storyboard_generating ->
+    awaiting_review (or approved when approval is disabled).
     """
 
     def __init__(
@@ -76,19 +82,62 @@ class JobRunner:
         worker_id: str,
         lease_seconds: int,
         heartbeat_interval_seconds: float,
-        smoke_delay_seconds: float = 0.0,
+        settings: Settings | None = None,
+        generator: StructuredGenerator | None = None,
     ) -> None:
         self._store = store
         self._worker_id = worker_id
         self._lease_seconds = lease_seconds
         self._heartbeat_interval_seconds = heartbeat_interval_seconds
-        self._smoke_delay_seconds = smoke_delay_seconds
+        self._settings = settings
+        self._generator = generator
+
+    def _resolve_generator(self, model: str) -> StructuredGenerator:
+        if self._generator is not None:
+            return self._generator
+        if self._settings is None:
+            raise PipelineError("settings are required to build the Gemini client")
+        return build_generator(self._settings, model)
+
+    def _set_stage(
+        self,
+        job_id: str,
+        article_id: str,
+        *,
+        status: str,
+        stage: str,
+        progress: int,
+        release_lease: bool = False,
+    ) -> bool:
+        if self._store.set_job_status(
+            job_id,
+            self._worker_id,
+            status=status,
+            stage=stage,
+            progress=progress,
+            release_lease=release_lease,
+        ):
+            return True
+        logger.warning("lease lost before stage update", extra={"job_id": job_id, "stage": stage})
+        self._store.log_event(
+            job_id=job_id,
+            article_id=article_id,
+            stage=stage,
+            level="warning",
+            message="Lease lost before stage update",
+            details={"worker_id": self._worker_id},
+        )
+        return False
 
     def process(self, job: Mapping[str, Any]) -> bool:
         job_id = str(job["id"])
         raw_article_id = job.get("article_id")
-        article_id = str(raw_article_id) if raw_article_id else None
-        extra = {"job_id": job_id, "article_id": article_id, "stage": SMOKE_STAGE}
+        if not raw_article_id:
+            logger.error("job has no article", extra={"job_id": job_id})
+            return False
+        article_id = str(raw_article_id)
+        production_mode = str(job.get("production_mode") or "auto")
+        stage = "analyzing"
         lease = LeaseKeeper(
             self._store,
             job_id=job_id,
@@ -96,76 +145,126 @@ class JobRunner:
             lease_seconds=self._lease_seconds,
             interval_seconds=self._heartbeat_interval_seconds,
         )
-
-        self._store.log_event(
-            job_id=job_id,
-            article_id=article_id,
-            stage=SMOKE_STAGE,
-            level="info",
-            message="Foundation smoke job claimed by worker",
-            details={
-                "worker_id": self._worker_id,
-                "production_mode": job.get("production_mode"),
-                "priority": job.get("priority"),
-            },
-        )
         lease.start()
         try:
-            if not self._store.mark_progress(
-                job_id=job_id, worker_id=self._worker_id, stage=SMOKE_STAGE, progress=50
+            article = self._store.get_article(article_id)
+            if article is None:
+                raise PipelineError(f"article {article_id} not found")
+            settings = ContentSettings.from_row(self._store.get_content_settings())
+            generator = self._resolve_generator(settings.model)
+
+            if not self._set_stage(
+                job_id, article_id, status="analyzing", stage=stage, progress=10
             ):
-                logger.warning("lease lost before progress update", extra=extra)
+                return False
+            analysis = self._store.get_analysis(article_id)
+            if analysis is None:
+                analysis = analyze_article(self._store, generator, article, settings)
+            if str(analysis.get("eligibility_status")) != "eligible":
+                reason = str(analysis.get("rejection_reason") or "artikel tidak layak")
+                self._store.fail_job(
+                    job_id, self._worker_id, stage=stage, error=f"ditolak: {reason}"
+                )
                 self._store.log_event(
                     job_id=job_id,
                     article_id=article_id,
-                    stage=SMOKE_STAGE,
+                    stage=stage,
                     level="warning",
-                    message="Lease lost before smoke progress update",
-                    details={"worker_id": self._worker_id},
+                    message="Artikel ditolak saat eligibility",
+                    details={"reason": reason},
                 )
-                return False
+                return True
 
-            if self._smoke_delay_seconds > 0:
-                time.sleep(self._smoke_delay_seconds)
+            stage = "script_generating"
+            script = self._store.get_latest_script(article_id)
+            if script is None or str(script.get("status")) == "rejected":
+                if not self._set_stage(job_id, article_id, status=stage, stage=stage, progress=40):
+                    return False
+                script = generate_script(
+                    self._store, generator, article, analysis, settings, job_id
+                )
 
-            if not self._store.complete_job(
-                job_id=job_id, worker_id=self._worker_id, stage="completed"
-            ):
-                logger.warning("lease lost before completion", extra=extra)
+            stage = "storyboard_generating"
+            scenes = self._store.get_scenes(job_id)
+            if not scenes:
+                if not self._set_stage(job_id, article_id, status=stage, stage=stage, progress=70):
+                    return False
+                generate_storyboard(
+                    self._store,
+                    generator,
+                    article,
+                    script,
+                    settings,
+                    job_id,
+                    production_mode,
+                )
+
+            if settings.approval_required:
+                stage = "awaiting_review"
+                if not self._set_stage(
+                    job_id,
+                    article_id,
+                    status="awaiting_review",
+                    stage=stage,
+                    progress=90,
+                    release_lease=True,
+                ):
+                    return False
                 self._store.log_event(
                     job_id=job_id,
                     article_id=article_id,
-                    stage=SMOKE_STAGE,
-                    level="warning",
-                    message="Lease lost before smoke completion",
-                    details={"worker_id": self._worker_id},
+                    stage=stage,
+                    level="info",
+                    message="Script dan storyboard menunggu review admin",
+                    details={"script_id": str(script["id"])},
                 )
-                return False
-
-            self._store.log_event(
-                job_id=job_id,
-                article_id=article_id,
-                stage="completed",
-                level="info",
-                message="Phase 1 smoke worker completed job",
-                details={"worker_id": self._worker_id, "phase": 1},
-            )
-            logger.info("completed foundation smoke job", extra=extra)
+            else:
+                stage = "approved"
+                self._store.approve_script(str(script["id"]))
+                if not self._set_stage(
+                    job_id,
+                    article_id,
+                    status="approved",
+                    stage=stage,
+                    progress=100,
+                    release_lease=True,
+                ):
+                    return False
+                self._store.log_event(
+                    job_id=job_id,
+                    article_id=article_id,
+                    stage=stage,
+                    level="info",
+                    message="Script dan storyboard disetujui otomatis",
+                    details={"script_id": str(script["id"])},
+                )
             return True
         except Exception as exc:
-            logger.exception("job processing failed", extra=extra)
-            self._store.log_event(
-                job_id=job_id,
-                article_id=article_id,
-                stage=SMOKE_STAGE,
-                level="error",
-                message="Job processing raised an error",
-                details={
-                    "worker_id": self._worker_id,
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                },
+            logger.exception(
+                "content pipeline failed",
+                extra={"job_id": job_id, "article_id": article_id, "stage": stage},
             )
-            raise
+            try:
+                self._store.fail_job(
+                    job_id,
+                    self._worker_id,
+                    stage=stage,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                self._store.log_event(
+                    job_id=job_id,
+                    article_id=article_id,
+                    stage=stage,
+                    level="error",
+                    message="Pipeline AI gagal",
+                    details={
+                        "worker_id": self._worker_id,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    },
+                )
+            except Exception:
+                logger.exception("failed to record job failure", extra={"job_id": job_id})
+            return False
         finally:
             lease.stop()

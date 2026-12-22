@@ -41,6 +41,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     rss_cmd.add_argument("--source-id", default=None, help="Limit to one RSS source id")
 
+    enqueue_cmd = sub.add_parser("enqueue", help="Queue a video job for an article")
+    enqueue_cmd.add_argument("--article-id", required=True)
+    enqueue_cmd.add_argument("--mode", choices=["auto", "manual_clips"], default=None)
+
     health_cmd = sub.add_parser("healthcheck", help="Call the local /healthz endpoint")
     health_cmd.add_argument(
         "--url", default=None, help="Defaults to http://127.0.0.1:$PORT/healthz"
@@ -106,6 +110,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             range_to=args.range_to,
             source_id=args.source_id,
         )
+
+    if args.command == "enqueue":
+        from condend_worker.pipeline.enqueue import enqueue_article
+
+        return enqueue_article(settings, args.article_id, args.mode)
 
     if args.command == "render":
         from condend_worker.pipeline import render

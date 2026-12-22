@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { EmptyBlock, ErrorState } from "@/components/page-states";
 import { ArticleStatusTag, ExtractionStatusTag } from "@/components/tags";
 import { requireAdmin } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 import { getArticles } from "@/lib/queries";
+
+import { enqueueJobAction } from "../actions";
 
 export const metadata: Metadata = { title: "Artikel" };
 
@@ -76,6 +79,24 @@ export default async function ArticlesPage() {
                   {article.extraction_error}
                 </p>
               ) : null}
+              {article.openJobId ? (
+                <Link
+                  href={`/antrean/${article.openJobId}`}
+                  className="motion-safe-color mt-2 inline-flex min-h-11 items-center justify-center rounded-[3px] border border-rule-strong bg-surface px-4 py-2 text-sm font-medium text-ink hover:border-ink active:border-accent active:text-accent"
+                >
+                  Buka job produksi
+                </Link>
+              ) : (
+                <form action={enqueueJobAction} className="mt-2">
+                  <input type="hidden" name="article_id" value={article.id} />
+                  <button
+                    type="submit"
+                    className="motion-safe-color inline-flex min-h-11 items-center justify-center rounded-[3px] border border-rule-strong bg-surface px-4 py-2 text-sm font-medium text-ink hover:border-ink active:border-accent active:text-accent"
+                  >
+                    Antrekan produksi
+                  </button>
+                </form>
+              )}
             </li>
           ))}
         </ul>
