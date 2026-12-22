@@ -14,7 +14,7 @@ from PIL import Image
 from condend_worker.config import Settings
 from condend_worker.media.composer import RenderInputs, SceneRenderInput, VideoComposer
 from condend_worker.media.config import MediaSettings
-from condend_worker.media.probe import MediaToolError, require_tool
+from condend_worker.media.probe import MediaToolError, probe_media, require_tool
 from condend_worker.media.qc import QCInputs, QCResult, run_quality_checks
 from condend_worker.media.subtitles import SubtitleCue
 from condend_worker.runner import LeaseKeeper
@@ -49,6 +49,8 @@ def _extension_from_key_or_mime(key: str, mime_type: str | None, default: str) -
         return suffix
     mapping = {
         "video/mp4": "mp4",
+        "video/quicktime": "mov",
+        "video/webm": "webm",
         "image/jpeg": "jpg",
         "image/png": "png",
         "image/webp": "webp",
@@ -151,13 +153,30 @@ def load_render_assets(
         if asset is None or str(asset.get("status")) != "ready":
             raise RenderError(f"Aset visual scene {order} tidak ditemukan atau belum siap.")
         key = str(asset["storage_key"])
-        extension = _extension_from_key_or_mime(key, asset.get("mime_type"), "png")
+        mime_type = str(asset.get("mime_type") or "")
+        is_video = str(asset.get("type") or "") == "manual_clip" or mime_type.startswith(
+            "video/"
+        )
+        extension = _extension_from_key_or_mime(
+            key, mime_type, "mp4" if is_video else "png"
+        )
         target = scene_dir / f"scene-{order:02d}.{extension}"
         try:
             storage.download_file(key, target)
         except StorageError as exc:
             raise RenderError(f"Gagal mengunduh aset scene {order}: {exc}") from exc
-        if extension in {"png", "jpg", "jpeg", "webp"}:
+        source_duration: float | None = None
+        if is_video:
+            try:
+                probe = probe_media(target)
+            except MediaToolError as exc:
+                raise RenderError(f"Klip manual scene {order} korup: {exc}") from exc
+            if not probe.get("has_video"):
+                raise RenderError(f"Klip manual scene {order} tidak memiliki stream video.")
+            source_duration = float(probe.get("duration_seconds") or 0) or None
+            if source_duration is None:
+                raise RenderError(f"Durasi klip manual scene {order} tidak terbaca.")
+        elif extension in {"png", "jpg", "jpeg", "webp"}:
             try:
                 with Image.open(target) as image:
                     image.verify()
@@ -169,6 +188,12 @@ def load_render_assets(
         duration_seconds = float(scene.get("duration_seconds") or 0)
         if duration_seconds <= 0:
             raise RenderError(f"Scene {order} memiliki durasi tidak valid.")
+        if is_video and source_duration is not None and source_duration < duration_seconds * 0.85:
+            raise RenderError(
+                f"Klip manual scene {order} ({source_duration:.2f} detik) lebih pendek dari "
+                f"85% durasi scene ({duration_seconds:.2f} detik). Unggah klip yang lebih panjang "
+                "lalu jalankan ulang produksi."
+            )
         cumulative = round(cumulative + duration_seconds, 2)
         visual_keys.append(key)
         render_scenes.append(
@@ -182,6 +207,8 @@ def load_render_assets(
                 visual_type=str(scene.get("visual_type") or "ai_image"),
                 subtitle_text=scene.get("subtitle_text"),
                 narration=scene.get("narration"),
+                is_video=is_video,
+                source_duration_seconds=source_duration,
             )
         )
 

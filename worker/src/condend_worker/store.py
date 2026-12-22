@@ -438,6 +438,7 @@ class PostgresJobStore:
             "retention_days",
             "concurrency",
             "kill_switch",
+            "manual_clips",
         )
         with self._pool.connection() as conn:
             rows = conn.execute(
@@ -537,6 +538,52 @@ class PostgresJobStore:
                  where id = %s::uuid
                 """,
                 (asset_id, generation_status, generation_error, scene_id),
+            )
+
+    def update_scene_manual(
+        self,
+        scene_id: str,
+        *,
+        status: str,
+        error: str | None = None,
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                update public.video_scenes
+                   set manual_asset_status = %s::public.manual_asset_status,
+                       manual_asset_error = %s
+                 where id = %s::uuid
+                """,
+                (status, error, scene_id),
+            )
+
+    def update_media_asset_metadata(
+        self,
+        asset_id: str,
+        *,
+        metadata: Mapping[str, Any],
+        duration_seconds: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                update public.media_assets
+                   set metadata = metadata || %s::jsonb,
+                       duration_seconds = coalesce(%s, duration_seconds),
+                       width = coalesce(%s, width),
+                       height = coalesce(%s, height)
+                 where id = %s::uuid
+                """,
+                (
+                    json.dumps(dict(metadata), ensure_ascii=False),
+                    duration_seconds,
+                    width,
+                    height,
+                    asset_id,
+                ),
             )
 
     def update_scene_timeline(self, job_id: str, slots: list[Mapping[str, Any]]) -> None:

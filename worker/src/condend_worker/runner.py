@@ -15,6 +15,7 @@ from condend_worker.pipeline.ai_content import (
     generate_script,
     generate_storyboard,
 )
+from condend_worker.pipeline.manual_assets import ManualAssembly, ManualAssemblyError
 from condend_worker.pipeline.media import (
     MediaPipeline,
     MediaPipelineError,
@@ -24,6 +25,7 @@ from condend_worker.pipeline.media import (
 logger = logging.getLogger(__name__)
 
 MEDIA_JOB_STATUSES = {"approved", "asset_generating", "audio_generating"}
+MANUAL_JOB_STATUSES = {"manual_assets_ready", "assembling"}
 
 
 class PipelineError(Exception):
@@ -95,6 +97,7 @@ class JobRunner:
         settings: Settings | None = None,
         generator: StructuredGenerator | None = None,
         media_pipeline: MediaPipeline | None = None,
+        manual_assembly: ManualAssembly | None = None,
     ) -> None:
         self._store = store
         self._worker_id = worker_id
@@ -103,6 +106,7 @@ class JobRunner:
         self._settings = settings
         self._generator = generator
         self._media_pipeline = media_pipeline
+        self._manual_assembly = manual_assembly
 
     def _resolve_generator(self, model: str) -> StructuredGenerator:
         if self._generator is not None:
@@ -127,6 +131,25 @@ class JobRunner:
     ) -> bool:
         job_id = str(job["id"])
         article_id = str(article["id"])
+        if str(job.get("production_mode") or "auto") == "manual_clips":
+            if not self._set_stage(
+                job_id,
+                article_id,
+                status="awaiting_manual_assets",
+                stage="awaiting_manual_assets",
+                progress=50,
+                release_lease=True,
+            ):
+                return False
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage="awaiting_manual_assets",
+                level="info",
+                message="Mode klip manual: menunggu unggahan klip per scene",
+                details={"production_mode": "manual_clips"},
+            )
+            return True
         try:
             pipeline = self._resolve_media_pipeline()
             if script is None:
@@ -188,6 +211,21 @@ class JobRunner:
             )
             return False
 
+        return self._handoff_to_render(
+            job_id=job_id,
+            article_id=article_id,
+            asset_summary=summary.get("assets") if isinstance(summary, Mapping) else {},
+            audio_summary=summary.get("audio") if isinstance(summary, Mapping) else {},
+        )
+
+    def _handoff_to_render(
+        self,
+        *,
+        job_id: str,
+        article_id: str,
+        asset_summary: Mapping[str, Any] | None,
+        audio_summary: Mapping[str, Any] | None,
+    ) -> bool:
         stage = "rendering"
         if not self._set_stage(
             job_id,
@@ -198,8 +236,6 @@ class JobRunner:
             release_lease=True,
         ):
             return False
-        audio_summary = summary.get("audio") if isinstance(summary, Mapping) else {}
-        asset_summary = summary.get("assets") if isinstance(summary, Mapping) else {}
         self._store.log_event(
             job_id=job_id,
             article_id=article_id,
@@ -207,8 +243,8 @@ class JobRunner:
             level="info",
             message="Media siap; job diserahkan ke render job",
             details={
-                "assets": asset_summary,
-                "audio": audio_summary,
+                "assets": dict(asset_summary or {}),
+                "audio": dict(audio_summary or {}),
             },
         )
         triggered = (
@@ -229,6 +265,73 @@ class JobRunner:
             details={"triggered": triggered},
         )
         return True
+
+    def _resolve_manual_assembly(self) -> ManualAssembly:
+        if self._manual_assembly is not None:
+            return self._manual_assembly
+        if self._settings is None:
+            raise PipelineError("settings are required to run manual assembly")
+        self._manual_assembly = ManualAssembly(self._store, self._settings, self._worker_id)
+        return self._manual_assembly
+
+    def _run_manual_assembly(
+        self,
+        job: Mapping[str, Any],
+        article: Mapping[str, Any],
+    ) -> bool:
+        job_id = str(job["id"])
+        article_id = str(article["id"])
+        try:
+            assembly = self._resolve_manual_assembly()
+            summary = assembly.prepare(job_id=job_id, article=article, script=None)
+        except StageLeaseLostError:
+            logger.warning("lease lost during manual assembly", extra={"job_id": job_id})
+            return False
+        except ManualAssemblyError as exc:
+            logger.error(
+                "manual assembly failed",
+                extra={"job_id": job_id, "article_id": article_id, "stage": exc.stage},
+            )
+            self._store.fail_job(job_id, self._worker_id, stage=exc.stage, error=str(exc))
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage=exc.stage,
+                level="error",
+                message="Perakitan klip manual gagal",
+                details={"worker_id": self._worker_id, "error": str(exc)},
+            )
+            return False
+        except Exception as exc:
+            logger.exception(
+                "manual assembly crashed",
+                extra={"job_id": job_id, "article_id": article_id},
+            )
+            self._store.fail_job(
+                job_id,
+                self._worker_id,
+                stage="assembling",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage="assembling",
+                level="error",
+                message="Perakitan klip manual gagal",
+                details={"worker_id": self._worker_id, "error": str(exc)},
+            )
+            return False
+
+        if summary is None:
+            # Validation failed; the job is back in awaiting_manual_assets.
+            return True
+        return self._handoff_to_render(
+            job_id=job_id,
+            article_id=article_id,
+            asset_summary=summary.get("clips") if isinstance(summary, Mapping) else {},
+            audio_summary=summary.get("audio") if isinstance(summary, Mapping) else {},
+        )
 
     def _set_stage(
         self,
@@ -269,7 +372,12 @@ class JobRunner:
         article_id = str(raw_article_id)
         production_mode = str(job.get("production_mode") or "auto")
         initial_status = str(job.get("status") or "queued")
-        stage = "asset_generating" if initial_status in MEDIA_JOB_STATUSES else "analyzing"
+        if initial_status in MEDIA_JOB_STATUSES:
+            stage = "asset_generating"
+        elif initial_status in MANUAL_JOB_STATUSES:
+            stage = "assembling"
+        else:
+            stage = "analyzing"
         lease = LeaseKeeper(
             self._store,
             job_id=job_id,
@@ -284,6 +392,8 @@ class JobRunner:
                 raise PipelineError(f"article {article_id} not found")
             if initial_status in MEDIA_JOB_STATUSES:
                 return self._run_media_stages(job, article, None)
+            if initial_status in MANUAL_JOB_STATUSES:
+                return self._run_manual_assembly(job, article)
             settings = ContentSettings.from_row(self._store.get_content_settings())
             generator = self._resolve_generator(settings.model)
 

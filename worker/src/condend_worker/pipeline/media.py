@@ -259,6 +259,57 @@ class MediaPipeline:
             except Exception as exc:
                 raise MediaPipelineError(stage, f"{type(exc).__name__}: {exc}") from exc
 
+            audio = self.prepare_audio(
+                job_id=job_id,
+                article=article,
+                script=script,
+                scenes=scenes,
+                workdir=workdir,
+            )
+            return {"assets": assets, "audio": audio}
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    def prepare_audio(
+        self,
+        *,
+        job_id: str,
+        article: Mapping[str, Any],
+        script: Mapping[str, Any] | None,
+        scenes: list[dict[str, Any]] | None = None,
+        workdir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Run voice-over, subtitle, and music preparation.
+
+        Shared by the full auto pipeline and the semi auto assembly after the
+        manual clips have been validated.
+        """
+        article_id = str(article["id"])
+        row = self._store.get_media_settings_row()
+        if bool(row.get("kill_switch")):
+            raise MediaPipelineError(
+                "audio_generating",
+                "Kill switch aktif di pengaturan; matikan terlebih dahulu sebelum produksi.",
+            )
+        media_settings = MediaSettings.from_row(row)
+        scenes = scenes if scenes is not None else self._store.get_scenes(job_id)
+        if not scenes:
+            raise MediaPipelineError(
+                "audio_generating",
+                "Storyboard belum tersedia. Setujui script dan buat storyboard ulang.",
+            )
+        if script is None:
+            raise MediaPipelineError(
+                "audio_generating",
+                "Script belum tersedia untuk narasi. Setujui script terlebih dahulu.",
+            )
+        if not str(script.get("full_text") or "").strip():
+            raise MediaPipelineError("audio_generating", "Script tidak memiliki teks narasi.")
+
+        own_workdir = workdir is None
+        workdir = workdir or Path(tempfile.mkdtemp(prefix="condend-audio-"))
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
             stage = "audio_generating"
             self._set_stage(job_id, stage, 72, status=stage)
             self._log(
@@ -288,9 +339,10 @@ class MediaPipeline:
                 raise
             except Exception as exc:
                 raise MediaPipelineError(stage, f"{type(exc).__name__}: {exc}") from exc
-            return {"assets": assets, "audio": audio}
+            return audio
         finally:
-            shutil.rmtree(workdir, ignore_errors=True)
+            if own_workdir:
+                shutil.rmtree(workdir, ignore_errors=True)
 
     # -- helpers ---------------------------------------------------------
     def _storage(self) -> ObjectStorage:

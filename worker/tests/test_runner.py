@@ -6,9 +6,18 @@ from typing import Any
 from condend_worker.ai.gemini import StructuredGenerator
 from condend_worker.ai.schemas import AnalysisResult
 from condend_worker.config import Settings
+from condend_worker.pipeline.manual_assets import ManualAssemblyError
 from condend_worker.pipeline.media import MediaPipelineError, StageLeaseLostError
 from condend_worker.runner import JobRunner
-from tests.fakes import FakeGenerator, FakeMediaPipeline, FakeStore, default_analysis
+from tests.fakes import (
+    FakeGenerator,
+    FakeManualAssembly,
+    FakeMediaPipeline,
+    FakeStore,
+    default_analysis,
+    default_manual_storyboard,
+    default_script,
+)
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -34,6 +43,7 @@ def make_runner(
     store: FakeStore,
     generator: StructuredGenerator | None = None,
     media_pipeline: FakeMediaPipeline | None = None,
+    manual_assembly: FakeManualAssembly | None = None,
 ) -> JobRunner:
     return JobRunner(
         store,
@@ -43,6 +53,7 @@ def make_runner(
         settings=make_settings(),
         generator=generator or FakeGenerator(),
         media_pipeline=media_pipeline,  # type: ignore[arg-type]
+        manual_assembly=manual_assembly,  # type: ignore[arg-type]
     )
 
 
@@ -224,3 +235,84 @@ def test_lease_lost_before_stage_returns_false() -> None:
 
     assert make_runner(store).process(make_job(store.article["id"])) is False  # type: ignore[index]
     assert store.failed_jobs == []
+
+
+def test_manual_mode_after_auto_approval_waits_for_uploads() -> None:
+    store = FakeStore()
+    store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline()
+    generator = FakeGenerator(
+        responses=[default_analysis(), default_script(), default_manual_storyboard()]
+    )
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["production_mode"] = "manual_clips"
+
+    assert make_runner(store, generator=generator, media_pipeline=media).process(job) is True
+
+    assert store.approved_scripts == [store.scripts[0]["id"]]
+    assert store.job_updates[-1][0] == "awaiting_manual_assets"
+    assert store.job_status_calls[-1]["release_lease"] is True
+    assert media.calls == []
+
+
+def test_manual_assets_ready_dispatches_assembly_then_render() -> None:
+    store = FakeStore()
+    script = {
+        "id": str(uuid.uuid4()),
+        "article_id": store.article["id"],  # type: ignore[index]
+        "status": "approved",
+        "full_text": "Narasi lengkap.",
+    }
+    store.scripts = [script]
+    assembly = FakeManualAssembly(result={"audio": {"cue_count": 3}, "clips": {"count": 3}})
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["production_mode"] = "manual_clips"
+    job["status"] = "manual_assets_ready"
+
+    assert make_runner(store, manual_assembly=assembly).process(job) is True
+
+    assert len(assembly.calls) == 1
+    assert assembly.calls[0]["job_id"] == job["id"]
+    assert store.job_status_calls[-1]["status"] == "rendering"
+    assert store.job_status_calls[-1]["release_lease"] is True
+
+
+def test_manual_assembly_validation_failure_stops_before_render() -> None:
+    store = FakeStore()
+    store.scripts = [
+        {
+            "id": str(uuid.uuid4()),
+            "article_id": store.article["id"],  # type: ignore[index]
+            "status": "approved",
+            "full_text": "Narasi lengkap.",
+        }
+    ]
+    assembly = FakeManualAssembly(result=None)  # type: ignore[arg-type]
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["production_mode"] = "manual_clips"
+    job["status"] = "manual_assets_ready"
+
+    assert make_runner(store, manual_assembly=assembly).process(job) is True
+
+    assert not any(update[0] == "rendering" for update in store.job_updates)
+    assert store.failed_jobs == []
+
+
+def test_manual_assembly_error_marks_job_failed() -> None:
+    store = FakeStore()
+    store.scripts = [
+        {
+            "id": str(uuid.uuid4()),
+            "article_id": store.article["id"],  # type: ignore[index]
+            "status": "approved",
+            "full_text": "Narasi lengkap.",
+        }
+    ]
+    assembly = FakeManualAssembly(error=ManualAssemblyError("assembling", "klip rusak"))
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["production_mode"] = "manual_clips"
+    job["status"] = "manual_assets_ready"
+
+    assert make_runner(store, manual_assembly=assembly).process(job) is False
+
+    assert store.failed_jobs == [("assembling", "klip rusak")]

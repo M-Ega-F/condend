@@ -4,6 +4,7 @@ import {
   INGESTION_RUN_STATUS_META,
   JOB_STATUS_META,
   LOG_LEVEL_META,
+  MANUAL_ASSET_STATUS_META,
   QC_STATUS_META,
   SOURCE_HEALTH_META,
   VIDEO_AVAILABILITY_META,
@@ -16,6 +17,7 @@ import type {
   IngestionRunStatus,
   JobStatus,
   LogLevel,
+  ManualAssetStatus,
   QcStatus,
   SourceHealth,
 } from "@/lib/types";
@@ -77,6 +79,14 @@ export function IngestionRunStatusTag({ status }: { status: IngestionRunStatus }
 
 export function QcStatusTag({ status }: { status: QcStatus }) {
   const meta = QC_STATUS_META[status] ?? { label: status, tone: "neutral" as const };
+  return <Tag label={meta.label} tone={meta.tone} />;
+}
+
+export function ManualAssetStatusTag({ status }: { status: ManualAssetStatus }) {
+  const meta = MANUAL_ASSET_STATUS_META[status] ?? {
+    label: status,
+    tone: "neutral" as const,
+  };
   return <Tag label={meta.label} tone={meta.tone} />;
 }
 

@@ -3,10 +3,18 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { CopyButton } from "@/components/copy-button";
 import { LogList } from "@/components/log-list";
+import { ManualClipUpload, type UploadScene } from "@/components/manual-clip-upload";
 import { ErrorState, SectionHeader } from "@/components/page-states";
 import { ProgressBar } from "@/components/progress-bar";
-import { JobStatusTag, QcStatusTag, Tag, VideoAvailabilityTag } from "@/components/tags";
+import {
+  JobStatusTag,
+  ManualAssetStatusTag,
+  QcStatusTag,
+  Tag,
+  VideoAvailabilityTag,
+} from "@/components/tags";
 import { requireAdmin } from "@/lib/auth";
 import {
   formatDateTime,
@@ -21,6 +29,7 @@ import {
   SCRIPT_STATUS_META,
   VISUAL_TYPE_LABEL,
 } from "@/lib/labels";
+import { getManualClipSettings } from "@/lib/manual-clips";
 import {
   getArticleAnalysis,
   getGeneratedVideoForJob,
@@ -30,10 +39,11 @@ import {
   getScenes,
   getScripts,
 } from "@/lib/queries";
-import type { JobStatus } from "@/lib/types";
+import type { JobStatus, SceneRow } from "@/lib/types";
 
 import {
   approveContentAction,
+  finalizeManualUploadAction,
   regenerateStoryboardAction,
   regenerateVideoAction,
   rejectScriptAction,
@@ -52,6 +62,19 @@ const TEXT_LINK_CLASS =
 
 function score(value: number | null): string {
   return value === null ? "belum ada" : value.toFixed(0);
+}
+
+function promptPackText(scene: SceneRow): string {
+  const pack = (scene.prompt_pack ?? {}) as Record<string, unknown>;
+  return [
+    `Scene ${scene.scene_order} | durasi target ${Number(scene.duration_seconds).toFixed(1)} detik`,
+    `Prompt: ${String(pack.prompt ?? scene.visual_prompt ?? "")}`,
+    `Negative prompt: ${String(pack.negative_prompt ?? scene.negative_prompt ?? "")}`,
+    `Spesifikasi: ${String(pack.aspect_ratio ?? "9:16")} ${String(pack.resolution ?? "1080x1920")} @ ${String(pack.fps ?? 30)} fps`,
+    `Arahan kamera: ${String(pack.camera_direction ?? scene.motion_preset ?? "-")}`,
+    `Kebutuhan aset: ${String(pack.asset_requirements ?? scene.asset_requirements ?? "-")}`,
+    "Tanpa teks, watermark, logo, atau narasi di dalam klip.",
+  ].join("\n");
 }
 
 export default async function JobDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -117,6 +140,28 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
   const awaitingReview = job.status === "awaiting_review";
   const canRegenerate =
     REGENERATE_JOB_STATUSES.includes(job.status) && latestScript?.status === "approved";
+  const isManual = job.production_mode === "manual_clips";
+  const manualSettings = isManual ? await getManualClipSettings(supabase) : null;
+  const assetBySceneId = new Map(
+    assets
+      .filter((asset): asset is typeof asset & { scene_id: string } => asset.scene_id !== null)
+      .map((asset) => [asset.scene_id, asset]),
+  );
+  const uploadScenes: UploadScene[] = scenes.map((scene) => {
+    const asset = assetBySceneId.get(scene.id) ?? null;
+    const filename =
+      asset && typeof asset.metadata.original_filename === "string"
+        ? asset.metadata.original_filename
+        : null;
+    return {
+      id: scene.id,
+      scene_order: scene.scene_order,
+      duration_seconds: Number(scene.duration_seconds),
+      manual_asset_status: scene.manual_asset_status,
+      manual_asset_error: scene.manual_asset_error,
+      uploaded_filename: filename,
+    };
+  });
 
   return (
     <>
@@ -307,6 +352,98 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
         </section>
       ) : null}
 
+      {isManual && scenes.length > 0 ? (
+        <section aria-labelledby="prompt-pack" className="mt-10">
+          <SectionHeader
+            id="prompt-pack"
+            title="Prompt pack per scene"
+            action={
+              <a href={`/api/jobs/${job.id}/prompt-pack`} className={TEXT_LINK_CLASS}>
+                Unduh prompt pack (JSON)
+              </a>
+            }
+          />
+          <p className="mt-2 max-w-2xl text-sm text-muted">
+            Buat klip video di tool eksternal (Flow, Veo, Kling, dan sejenisnya) memakai prompt ini,
+            lalu unggah hasilnya per scene di bagian unggah. Spesifikasi klip: 9:16 vertikal,
+            minimal 1080×1920, 30 fps.
+          </p>
+          <ol className="mt-2">
+            {scenes.map((scene) => (
+              <li key={scene.id} className="border-b border-rule py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-serif text-xl font-medium text-ink">
+                    Scene {scene.scene_order}
+                  </p>
+                  <CopyButton
+                    text={promptPackText(scene)}
+                    label={`Salin prompt scene ${scene.scene_order}`}
+                  />
+                </div>
+                <dl className="mt-2 max-w-3xl space-y-1 text-sm leading-relaxed">
+                  <div>
+                    <dt className="font-medium text-ink">Prompt</dt>
+                    <dd className="text-ink">{scene.visual_prompt ?? "Belum ada prompt."}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-ink">Negative prompt</dt>
+                    <dd className="text-muted">{scene.negative_prompt ?? "-"}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-ink">Arahan kamera</dt>
+                    <dd className="text-ink">
+                      {String(scene.prompt_pack?.camera_direction ?? scene.motion_preset ?? "-")}
+                    </dd>
+                  </div>
+                </dl>
+                <details className="mt-1 text-sm">
+                  <summary className="inline-flex min-h-11 cursor-pointer items-center text-muted underline underline-offset-4 hover:text-ink">
+                    Prompt pack lengkap
+                  </summary>
+                  <pre className="mt-1 max-w-3xl overflow-x-auto text-xs text-muted">
+                    {JSON.stringify(scene.prompt_pack ?? {}, null, 2)}
+                  </pre>
+                </details>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+
+      {isManual ? (
+        <section aria-labelledby="unggah-klip" className="mt-10">
+          <SectionHeader id="unggah-klip" title="Unggah klip manual" />
+          <p className="mt-2 max-w-2xl text-sm text-muted">
+            Unggah satu klip per scene. Setelah semua scene punya klip, job otomatis diteruskan ke
+            perakitan, atau tekan tombol selesaikan upload. Klip divalidasi worker: format,
+            resolusi, rasio 9:16, dan durasi minimal 85% durasi scene.
+          </p>
+          {job.manual_deadline_at ? (
+            <p className="mt-1 text-sm text-muted">
+              Tenggat unggahan:{" "}
+              <span className="text-ink">{formatDateTime(job.manual_deadline_at)}</span>
+            </p>
+          ) : null}
+          {manualSettings ? (
+            <ManualClipUpload
+              jobId={job.id}
+              scenes={uploadScenes}
+              allowedExtensions={manualSettings.allowedExtensions}
+              maxSizeMb={manualSettings.maxSizeMb}
+              disabled={job.status !== "awaiting_manual_assets"}
+            />
+          ) : null}
+          {job.status === "awaiting_manual_assets" ? (
+            <form action={finalizeManualUploadAction} className="mt-4">
+              <input type="hidden" name="job_id" value={job.id} />
+              <button type="submit" className={QUIET_BUTTON_CLASS}>
+                Selesaikan upload dan mulai perakitan
+              </button>
+            </form>
+          ) : null}
+        </section>
+      ) : null}
+
       <section aria-labelledby="analisis-artikel" className="mt-10">
         <SectionHeader id="analisis-artikel" title="Analisis artikel" />
         {analysis ? (
@@ -439,10 +576,18 @@ export default async function JobDetailPage({ params }: { params: Promise<{ id: 
                     {scene.motion_preset ?? "tanpa gerak"} · {scene.transition ?? "cut"} · status{" "}
                     <span className="font-mono text-ink">{scene.generation_status}</span>
                   </span>
+                  {scene.visual_type === "manual_clip" ? (
+                    <ManualAssetStatusTag status={scene.manual_asset_status} />
+                  ) : null}
                 </div>
                 {scene.generation_error ? (
                   <p className="mt-2 max-w-3xl border-l-2 border-accent pl-3 text-sm break-words text-accent">
                     Galat aset: {scene.generation_error}
+                  </p>
+                ) : null}
+                {scene.manual_asset_error ? (
+                  <p className="mt-2 max-w-3xl border-l-2 border-accent pl-3 text-sm break-words text-accent">
+                    Galat klip: {scene.manual_asset_error}
                   </p>
                 ) : null}
                 <dl className="mt-2 max-w-3xl space-y-1 text-sm leading-relaxed">

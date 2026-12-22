@@ -32,6 +32,8 @@ class SceneRenderInput:
     visual_type: str = "ai_image"
     subtitle_text: str | None = None
     narration: str | None = None
+    is_video: bool = False
+    source_duration_seconds: float | None = None
 
 
 @dataclass
@@ -126,6 +128,37 @@ def motion_expressions(
     return zoom, x, y
 
 
+def build_video_scene_filter(
+    index: int,
+    scene: SceneRenderInput,
+    *,
+    frames: int,
+    width: int,
+    height: int,
+    fps: int,
+) -> str:
+    """Normalize a manual clip: fill 9:16, exact fps, trim, slow/freeze short clips."""
+    target_duration = frames / fps
+    source_duration = max(0.1, float(scene.source_duration_seconds or target_duration))
+    # Never speed a clip up: trim handles longer sources. Short sources are
+    # stretched by at most 15 percent (slow motion), the rest is a freeze frame.
+    stretch = min(1.15, max(1.0, target_duration / source_duration))
+    remaining = max(0.0, target_duration - source_duration * stretch)
+    parts = [
+        f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=increase",
+        f"crop={width}:{height}",
+        "setsar=1",
+        f"fps={fps}",
+        f"setpts=(PTS-STARTPTS)*{_num(stretch)}",
+        f"trim=end_frame={frames}",
+    ]
+    if remaining > 0.01:
+        parts.append(f"tpad=stop_mode=clone:stop_duration={_num(remaining + 1)}")
+        parts.append(f"trim=end_frame={frames}")
+    parts.extend(["setpts=PTS-STARTPTS", "format=yuv420p"])
+    return ",".join(parts) + f"[v{index}]"
+
+
 def build_scene_filter(
     index: int,
     scene: SceneRenderInput,
@@ -136,6 +169,10 @@ def build_scene_filter(
     fps: int,
     motion_strength: float,
 ) -> str:
+    if scene.is_video:
+        return build_video_scene_filter(
+            index, scene, frames=frames, width=width, height=height, fps=fps
+        )
     preset = scene.motion_preset if scene.motion_preset in ALLOWED_MOTION_PRESETS else "ken_burns"
     zoom, x_expr, y_expr = motion_expressions(preset, frames=frames, strength=motion_strength)
     canvas_w = int(width * 1.5)

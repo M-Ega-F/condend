@@ -89,6 +89,26 @@ def default_storyboard() -> StoryboardResult:
     return StoryboardResult(scenes=scenes)
 
 
+def default_manual_storyboard() -> StoryboardResult:
+    presets = ["ken_burns", "zoom_in", "pan_left"]
+    scenes = [
+        SceneResult(
+            scene_order=order,
+            duration_seconds=20.0,
+            narration=f"Narasi scene {order}.",
+            subtitle_text=f"Subtitle {order}",
+            visual_type="manual_clip",
+            visual_prompt=f"Klip manual suasana kantor berita {order}, komposisi 9:16",
+            negative_prompt="teks, watermark, logo",
+            motion_preset=presets[order - 1],
+            transition="cut",
+            asset_requirements="1 klip video manual 9:16",
+        )
+        for order in (1, 2, 3)
+    ]
+    return StoryboardResult(scenes=scenes)
+
+
 _DEFAULT_RESPONSES = {
     AnalysisResult: default_analysis,
     ScriptResult: default_script,
@@ -268,6 +288,8 @@ class FakeStore:
                 "start_seconds": None,
                 "generation_status": "pending",
                 "generation_error": None,
+                "manual_asset_status": "pending",
+                "manual_asset_error": None,
                 **scene,
             }
             for scene in scenes
@@ -406,6 +428,35 @@ class FakeStore:
                 scene["start_seconds"] = slot["start_seconds"]
                 scene["duration_seconds"] = slot["duration_seconds"]
 
+    def update_scene_manual(
+        self, scene_id: str, *, status: str, error: str | None = None
+    ) -> None:
+        for scene in self.scenes:
+            if str(scene["id"]) == str(scene_id):
+                scene["manual_asset_status"] = status
+                scene["manual_asset_error"] = error
+                return
+
+    def update_media_asset_metadata(
+        self,
+        asset_id: str,
+        *,
+        metadata: dict[str, Any],
+        duration_seconds: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> None:
+        for asset in self.media_assets:
+            if str(asset["id"]) == str(asset_id):
+                asset["metadata"] = {**asset.get("metadata", {}), **metadata}
+                if duration_seconds is not None:
+                    asset["duration_seconds"] = duration_seconds
+                if width is not None:
+                    asset["width"] = width
+                if height is not None:
+                    asset["height"] = height
+                return
+
     def get_daily_usage(self, provider: str | None, usage_type: str) -> float:
         total = 0.0
         for record in self.usage_records:
@@ -503,6 +554,42 @@ class FakeMediaPipeline:
                 "article_id": article.get("id"),
                 "script_id": script.get("id") if script else None,
                 "seed_salt": seed_salt,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class FakeManualAssembly:
+    """ManualAssembly double for JobRunner tests."""
+
+    _UNSET = object()
+
+    def __init__(
+        self,
+        *,
+        result: dict[str, Any] | object | None = _UNSET,
+        error: Exception | None = None,
+    ) -> None:
+        self.result = (
+            {"audio": {}, "clips": {}} if result is self._UNSET else result
+        )
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def prepare(
+        self,
+        *,
+        job_id: str,
+        article: dict[str, Any],
+        script: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        self.calls.append(
+            {
+                "job_id": job_id,
+                "article_id": article.get("id"),
+                "script_id": script.get("id") if script else None,
             }
         )
         if self.error is not None:

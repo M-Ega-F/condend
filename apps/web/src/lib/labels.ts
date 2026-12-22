@@ -6,6 +6,7 @@ import type {
   IngestionTrigger,
   JobStatus,
   LogLevel,
+  ManualAssetStatus,
   ProductionMode,
   QcStatus,
   ScriptStatus,
@@ -168,6 +169,16 @@ export const VISUAL_TYPE_LABEL: Record<VisualType, string> = {
   ai_image: "Gambar AI",
   motion_graphic: "Motion graphic",
   manual_clip: "Klip manual",
+};
+
+export const MANUAL_ASSET_STATUS_META: Record<
+  ManualAssetStatus,
+  { label: string; tone: Tone }
+> = {
+  pending: { label: "Menunggu klip", tone: "neutral" },
+  uploaded: { label: "Terunggah, menunggu validasi", tone: "active" },
+  validated: { label: "Klip tervalidasi", tone: "done" },
+  rejected: { label: "Klip ditolak", tone: "danger" },
 };
 
 export const QC_STATUS_META: Record<QcStatus, { label: string; tone: Tone }> = {

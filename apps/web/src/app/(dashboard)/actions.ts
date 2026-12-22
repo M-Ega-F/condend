@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import type { ActionState } from "@/lib/action-state";
 import { requireAdmin } from "@/lib/auth";
+import { getManualClipSettings } from "@/lib/manual-clips";
 import type { JobStatus } from "@/lib/types";
 
 const DASHBOARD_PATHS = ["/", "/sumber", "/artikel", "/antrean", "/video", "/aktivitas"] as const;
@@ -205,19 +206,83 @@ export async function approveContentAction(formData: FormData): Promise<void> {
   if (script.error) {
     throw new Error(describeDbError(script.error.message));
   }
+  const jobLookup = await supabase
+    .from("video_jobs")
+    .select("production_mode")
+    .eq("id", jobId)
+    .maybeSingle();
+  if (jobLookup.error) {
+    throw new Error(describeDbError(jobLookup.error.message));
+  }
+  const isManual =
+    (jobLookup.data as { production_mode?: string } | null)?.production_mode === "manual_clips";
+  let manualDeadline: string | null = null;
+  if (isManual) {
+    const settings = await getManualClipSettings(supabase);
+    manualDeadline =
+      settings.deadlineDays > 0
+        ? new Date(Date.now() + settings.deadlineDays * 86_400_000).toISOString()
+        : null;
+  }
   const job = await supabase
     .from("video_jobs")
-    .update({
-      status: "approved",
-      current_stage: "approved",
-      progress: 45,
-      last_error: null,
-      lease_owner: null,
-      lease_expires_at: null,
-    })
+    .update(
+      isManual
+        ? {
+            status: "awaiting_manual_assets",
+            current_stage: "awaiting_manual_assets",
+            progress: 50,
+            manual_deadline_at: manualDeadline,
+            last_error: null,
+            lease_owner: null,
+            lease_expires_at: null,
+          }
+        : {
+            status: "approved",
+            current_stage: "approved",
+            progress: 45,
+            last_error: null,
+            lease_owner: null,
+            lease_expires_at: null,
+          },
+    )
     .eq("id", jobId);
   if (job.error) {
     throw new Error(describeDbError(job.error.message));
+  }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+export async function finalizeManualUploadAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const jobId = String(formData.get("job_id") ?? "");
+  if (!jobId) {
+    return;
+  }
+  const { data, error } = await supabase.rpc("finalize_manual_assets", { p_job_id: jobId });
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  const result = data as {
+    ok?: boolean;
+    reason?: string;
+    missing?: number;
+    total?: number;
+  } | null;
+  if (!result?.ok) {
+    if (result?.reason === "missing_clips") {
+      throw new Error(
+        `Masih ada ${result.missing ?? "?"} dari ${result.total ?? "?"} scene tanpa klip.`,
+      );
+    }
+    if (result?.reason === "wrong_status") {
+      throw new Error("Job tidak sedang menunggu klip manual.");
+    }
+    if (result?.reason === "no_scenes") {
+      throw new Error("Job ini belum punya scene.");
+    }
+    throw new Error(`Tidak dapat menyelesaikan upload: ${result?.reason ?? "alasan tidak dikenal"}.`);
   }
   revalidatePath(`/antrean/${jobId}`);
   revalidateDashboard();
@@ -309,7 +374,7 @@ export async function regenerateVideoAction(formData: FormData): Promise<void> {
 
   const { data: jobRow, error: jobLookupError } = await supabase
     .from("video_jobs")
-    .select("id, article_id, status")
+    .select("id, article_id, status, production_mode")
     .eq("id", jobId)
     .maybeSingle();
   if (jobLookupError) {
@@ -318,7 +383,12 @@ export async function regenerateVideoAction(formData: FormData): Promise<void> {
   if (!jobRow) {
     throw new Error("Job produksi tidak ditemukan.");
   }
-  const job = jobRow as { id: string; article_id: string; status: JobStatus };
+  const job = jobRow as {
+    id: string;
+    article_id: string;
+    status: JobStatus;
+    production_mode: string;
+  };
   if (!REGENERATE_JOB_STATUSES.includes(job.status)) {
     throw new Error(
       "Video hanya bisa diproduksi ulang setelah job selesai, gagal, atau dibatalkan.",
@@ -345,6 +415,7 @@ export async function regenerateVideoAction(formData: FormData): Promise<void> {
   if (assets.error) {
     throw new Error(describeDbError(assets.error.message));
   }
+  const isManual = job.production_mode === "manual_clips";
   const scenes = await supabase
     .from("video_scenes")
     .update({
@@ -352,6 +423,9 @@ export async function regenerateVideoAction(formData: FormData): Promise<void> {
       generation_status: "pending",
       generation_error: null,
       start_seconds: null,
+      ...(isManual
+        ? { manual_asset_status: "pending", manual_asset_error: null }
+        : {}),
     })
     .eq("job_id", jobId);
   if (scenes.error) {
@@ -359,15 +433,27 @@ export async function regenerateVideoAction(formData: FormData): Promise<void> {
   }
   const jobUpdate = await supabase
     .from("video_jobs")
-    .update({
-      status: "approved",
-      current_stage: "approved",
-      progress: 45,
-      last_error: null,
-      lease_owner: null,
-      lease_expires_at: null,
-      completed_at: null,
-    })
+    .update(
+      isManual
+        ? {
+            status: "awaiting_manual_assets",
+            current_stage: "awaiting_manual_assets",
+            progress: 50,
+            last_error: null,
+            lease_owner: null,
+            lease_expires_at: null,
+            completed_at: null,
+          }
+        : {
+            status: "approved",
+            current_stage: "approved",
+            progress: 45,
+            last_error: null,
+            lease_owner: null,
+            lease_expires_at: null,
+            completed_at: null,
+          },
+    )
     .eq("id", jobId);
   if (jobUpdate.error) {
     throw new Error(describeDbError(jobUpdate.error.message));

@@ -1,6 +1,6 @@
 # Condend Worker
 
-Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`. Fase 3 menambahkan mesin konten AI: analisis artikel dan eligibility, script berversi, storyboard tervalidasi, prompt berversi untuk Gemini, serta gerbang review admin. Fase 4 menambahkan pipeline media penuh: gambar AI + motion graphics, Edge TTS + subtitle, musik latar, komposisi ffmpeg, QC ffprobe, unggah ke R2, dan pembersihan retensi.
+Service worker Python untuk pipeline RSS-to-Video Automation (Northflank Sandbox). Fase 1 memberi fondasi (loop klaim job dari antrean Postgres cloud dengan lease, heartbeat, health endpoint, logging JSON, CLI). Fase 2 menambahkan pengambilan RSS: fetch aman terhadap SSRF, parsing feed dan sitemap, batas 5 artikel per hari WIB, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, impor historis, serta pemrosesan permintaan manual dari dashboard lewat antrean `ingestion_runs`. Fase 3 menambahkan mesin konten AI: analisis artikel dan eligibility, script berversi, storyboard tervalidasi, prompt berversi untuk Gemini, serta gerbang review admin. Fase 4 menambahkan pipeline media penuh: gambar AI + motion graphics, Edge TTS + subtitle, musik latar, komposisi ffmpeg, QC ffprobe, unggah ke R2, dan pembersihan retensi. Fase 5 menambahkan mode semi auto: prompt pack per scene, unggah klip manual lewat presigned URL, validasi ffprobe, perakitan timeline dengan TTS/subtitle/musik, dan render klip manual.
 
 Semua layanan berjalan di cloud. Tidak ada Supabase lokal atau server lokal yang dibutuhkan; Docker hanya dipakai untuk membangun image worker saat deploy.
 
@@ -18,9 +18,9 @@ worker/
 │  ├─ health.py         # GET /healthz, GET /readyz di $PORT
 │  ├─ ai/               # Fase 3: skema, prompt berversi, klien Gemini
 │  ├─ ingest/           # Fase 2: fetch SSRF-safe, feed, sitemap, dedupe, ekstraksi, runner, store
-│  ├─ media/            # Fase 4: gambar, TTS, subtitle, musik, motion graphics, composer, QC, probe
+│  ├─ media/            # Fase 4-5: gambar, TTS, subtitle, musik, motion graphics, composer, QC, probe, validasi klip manual
 │  ├─ ops/              # r2_setup.py, northflank.py (trigger job render)
-│  └─ pipeline/         # rss_poll.py, ai_content.py, enqueue.py, media.py, render.py, retention.py
+│  └─ pipeline/         # rss_poll.py, ai_content.py, enqueue.py, media.py, manual_assets.py, render.py, retention.py
 ├─ tests/               # unit test + integration test (opt-in ke DB cloud)
 ├─ Dockerfile           # image python:3.12-slim + uv + ffmpeg/ffprobe + font (non-root)
 └─ .env.example
@@ -153,3 +153,14 @@ Setelah script disetujui (atau auto-approve), worker always-on melanjutkan ke ta
 - Regenerasi dari dashboard (`Produksi ulang video`) menghapus `media_assets` job, mereset scene, dan mengembalikan job ke `approved` supaya pipeline media berjalan ulang.
 
 Konfigurasi media (gaya gambar, batas kuota, template branding, motion, musik, subtitle) dibaca dari `app_settings` (`ai`, `image_style`, `branding`, `motion`, `music`, `subtitle`, `video`, `quota_limits`) dan dapat ditimpa environment.
+
+## Mode semi auto (Fase 5)
+
+Job dengan `production_mode = manual_clips` berhenti di `awaiting_manual_assets` setelah script/storyboard disetujui. Dashboard menampilkan prompt pack per scene (copy per scene dan export JSON), lalu menerima unggahan klip per scene:
+
+- Upload dari browser langsung ke R2 memakai presigned PUT (route `POST /api/jobs/[id]/scenes/[sceneId]/clip`); tanpa kredensial R2, pengembangan lokal memakai `LOCAL_MEDIA_DIR` lewat route yang sama (`PUT`). Kredensial tidak pernah dikirim ke browser.
+- Setelah unggahan tercatat, job otomatis menjadi `manual_assets_ready` bila semua scene sudah punya klip, atau lewat tombol "Selesaikan upload" (`finalize_manual_assets`).
+- Worker mengklaim job `manual_assets_ready`/`assembling`, memvalidasi tiap klip dengan ffprobe (`media/manual_clip.py`): kontainer MP4/MOV/WebM, codec H.264/H.265/VP9/AV1, minimal 1080x1920, rasio 9:16, dan durasi minimal 85% durasi scene. Klip invalid ditandai `rejected` dengan pesan yang bisa ditindaklanjuti dan job kembali ke `awaiting_manual_assets`.
+- Bila semua valid, `pipeline/manual_assets.py` menjalankan tahap audio yang sama dengan full auto (TTS, subtitle, musik), memeriksa durasi klip terhadap timeline final, lalu menyerahkan job ke render job.
+- Render menormalkan klip saat komposisi: scale/crop 1080x1920, fps 30, potong bila lebih panjang, slow-motion maksimal 15% lalu freeze frame bila lebih pendek; di luar toleransi job gagal dengan pesan jelas. Audio klip dibuang (hanya stream video yang dipakai).
+- Pengaturan unggahan ada di `app_settings.manual_clips` (`max_size_mb`, `allowed_extensions`, `min_width`, `min_height`, `aspect_tolerance`, `duration_tolerance`, `deadline_days`).

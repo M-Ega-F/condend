@@ -10,11 +10,14 @@ export type R2Config = {
   bucketName: string;
 };
 
+export type PresignMethod = "GET" | "PUT" | "DELETE";
+
 export type PresignOptions = {
   expiresInSeconds?: number;
   now?: Date;
   responseContentDisposition?: string;
   responseContentType?: string;
+  method?: PresignMethod;
 };
 
 const MAX_PRESIGN_SECONDS = 7 * 24 * 3600;
@@ -72,7 +75,7 @@ function amzDateParts(now: Date): { amzDate: string; dateStamp: string } {
   return { amzDate, dateStamp: amzDate.slice(0, 8) };
 }
 
-export function presignR2GetUrl(
+export function presignR2Url(
   config: R2Config,
   rawKey: string,
   options: PresignOptions = {},
@@ -81,6 +84,7 @@ export function presignR2GetUrl(
   if (!key) {
     throw new Error(`Invalid storage key: ${rawKey}`);
   }
+  const method = options.method ?? "GET";
   const expires = Math.min(
     Math.max(1, Math.floor(options.expiresInSeconds ?? 300)),
     MAX_PRESIGN_SECONDS,
@@ -112,7 +116,7 @@ export function presignR2GetUrl(
   const encodedBucket = rfc3986Encode(config.bucketName);
   const canonicalUri = `/${encodedBucket}/${encodeKeyPath(key)}`;
   const canonicalRequest = [
-    "GET",
+    method,
     canonicalUri,
     canonicalQuery,
     `host:${host}\n`,
@@ -133,6 +137,30 @@ export function presignR2GetUrl(
   const signature = createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
 
   return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+export function presignR2GetUrl(
+  config: R2Config,
+  rawKey: string,
+  options: PresignOptions = {},
+): string {
+  return presignR2Url(config, rawKey, { ...options, method: "GET" });
+}
+
+export function presignR2PutUrl(
+  config: R2Config,
+  rawKey: string,
+  options: PresignOptions = {},
+): string {
+  return presignR2Url(config, rawKey, { ...options, method: "PUT" });
+}
+
+export function presignR2DeleteUrl(
+  config: R2Config,
+  rawKey: string,
+  options: PresignOptions = {},
+): string {
+  return presignR2Url(config, rawKey, { ...options, method: "DELETE" });
 }
 
 export function resolveLocalMediaPath(rootDir: string, rawKey: string): string | null {

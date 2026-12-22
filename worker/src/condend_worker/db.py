@@ -125,6 +125,20 @@ class JobStore(Protocol):
         generation_error: str | None = None,
     ) -> None: ...
 
+    def update_scene_manual(
+        self, scene_id: str, *, status: str, error: str | None = None
+    ) -> None: ...
+
+    def update_media_asset_metadata(
+        self,
+        asset_id: str,
+        *,
+        metadata: Mapping[str, Any],
+        duration_seconds: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> None: ...
+
     def update_scene_timeline(self, job_id: str, slots: list[Mapping[str, Any]]) -> None: ...
 
     def get_daily_usage(self, provider: str | None, usage_type: str) -> float: ...

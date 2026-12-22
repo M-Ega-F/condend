@@ -291,7 +291,7 @@ export async function getIngestionRuns(
 }
 
 const JOB_DETAIL_COLUMNS =
-  "id, article_id, production_mode, status, current_stage, progress, priority, retry_count, max_retries, last_error, lease_owner, lease_expires_at, created_at, updated_at, completed_at, articles(title, canonical_url)";
+  "id, article_id, production_mode, status, current_stage, progress, priority, retry_count, max_retries, last_error, lease_owner, lease_expires_at, manual_deadline_at, created_at, updated_at, completed_at, articles(title, canonical_url)";
 
 function joinedArticle(raw: unknown): { title: string | null; url: string | null } {
   const value = Array.isArray(raw) ? raw[0] : raw;

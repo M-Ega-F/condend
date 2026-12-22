@@ -103,6 +103,8 @@ export type EligibilityStatus = "pending" | "eligible" | "rejected";
 
 export type VisualType = "ai_image" | "motion_graphic" | "manual_clip";
 
+export type ManualAssetStatus = "pending" | "uploaded" | "validated" | "rejected";
+
 export type JobDetail = JobRow & {
   articleTitle: string | null;
   articleUrl: string | null;
@@ -166,6 +168,8 @@ export type SceneRow = {
   prompt_pack: Record<string, unknown> | null;
   generation_status: string;
   generation_error: string | null;
+  manual_asset_status: ManualAssetStatus;
+  manual_asset_error: string | null;
   asset_id: string | null;
 };
 
@@ -255,6 +259,7 @@ export type JobRow = {
   last_error: string | null;
   lease_owner: string | null;
   lease_expires_at: string | null;
+  manual_deadline_at: string | null;
   created_at: string;
   updated_at: string;
   completed_at: string | null;

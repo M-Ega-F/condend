@@ -60,6 +60,50 @@ def write_wav(path: Path, duration_seconds: float = 1.0, **kwargs: Any) -> Path:
     return path
 
 
+def make_video_file(
+    path: Path,
+    *,
+    duration_seconds: float = 2.0,
+    width: int = 180,
+    height: int = 320,
+    fps: int = 30,
+    with_audio: bool = False,
+) -> Path:
+    """Render a tiny test clip with ffmpeg; requires ffmpeg/ffprobe."""
+    import subprocess
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required for make_video_file")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc2=size={width}x{height}:rate={fps}:duration={duration_seconds}",
+    ]
+    if with_audio:
+        args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration_seconds}"]
+        args += ["-c:a", "aac", "-shortest"]
+    args += [
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "ultrafast",
+        str(path),
+    ]
+    subprocess.run(args, check=True, capture_output=True)
+    return path
+
+
 def json_response(payload: dict[str, Any], status: int = 200) -> HttpResponse:
     return HttpResponse(
         status=status,
