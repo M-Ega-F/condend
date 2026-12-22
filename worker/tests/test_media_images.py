@@ -7,8 +7,8 @@ import pytest
 
 from condend_worker.config import Settings
 from condend_worker.media.images import (
+    AIHordeImageProvider,
     ImageGenerationError,
-    PollinationsImageProvider,
     WorkersAIImageProvider,
     build_image_prompt,
     build_image_provider,
@@ -87,7 +87,7 @@ def test_workers_ai_provider_posts_and_decodes_image() -> None:
     assert call["method"] == "POST"
     assert str(call["url"]).endswith("/accounts/acct/ai/run/@cf/black-forest-labs/flux-1-schnell")
     assert call["headers"] == {"Authorization": "Bearer token"}
-    assert call["data"] == {"prompt": "kantor", "steps": 6}
+    assert call["data"] == {"prompt": "kantor", "steps": 6, "seed": 42}
 
 
 def test_workers_ai_provider_requires_credentials() -> None:
@@ -123,15 +123,20 @@ def test_workers_ai_provider_errors_on_http_and_empty_payload() -> None:
         provider.generate(prompt="x", negative_prompt="", width=10, height=10, seed=1)
 
 
-def test_pollinations_provider_builds_vertical_url_and_validates_bytes() -> None:
+def test_ai_horde_submits_polls_and_decodes_image() -> None:
     calls: list[dict[str, object]] = []
     image_bytes = png_bytes()
+    request_id = "12345678-1234-1234-1234-123456789abc"
 
     def fake_http(method, url, **kwargs):  # type: ignore[no-untyped-def]
         calls.append({"method": method, "url": url, **kwargs})
-        return HttpResponse(status=200, headers={"content-type": "image/png"}, body=image_bytes)
+        if url.endswith("/async"):
+            return json_response({"id": request_id})
+        if "/check/" in url:
+            return json_response({"done": True})
+        return json_response({"generations": [{"img": base64.b64encode(image_bytes).decode()}]})
 
-    provider = PollinationsImageProvider(http=fake_http)
+    provider = AIHordeImageProvider(http=fake_http)
     image = provider.generate(
         prompt="kantor berita & meja",
         negative_prompt="teks, watermark",
@@ -140,28 +145,37 @@ def test_pollinations_provider_builds_vertical_url_and_validates_bytes() -> None
         seed=7,
     )
 
-    assert image.provider == "pollinations"
+    assert image.provider == "ai_horde"
     assert image.data == image_bytes
     assert image.width == 180
-    assert image.license_info["provider"] == "Pollinations"
-    url = str(calls[0]["url"])
-    assert url.startswith("https://image.pollinations.ai/prompt/kantor%20berita%20%26%20meja?")
-    assert "width=1080&height=1920&model=flux&nologo=true&seed=7" in url
-    assert "negative_prompt=teks%2C%20watermark" in url
+    assert image.license_info["provider"] == "AI Horde"
+    assert [call["method"] for call in calls] == ["POST", "GET", "GET"]
+    data = calls[0]["data"]
+    assert isinstance(data, dict)
+    assert data["params"]["width"] == 576
+    assert data["params"]["height"] == 1024
+    assert data["params"]["seed"] == "7"
+    assert data["prompt"] == "kantor berita & meja ### teks, watermark"
 
 
-def test_pollinations_rejects_non_image_body() -> None:
-    def fake_http(*args, **kwargs):  # type: ignore[no-untyped-def]
-        return HttpResponse(status=200, headers={}, body=b"<html>oops</html>")
+def test_ai_horde_cancels_on_fault() -> None:
+    calls: list[str] = []
 
-    provider = PollinationsImageProvider(http=fake_http)
-    with pytest.raises(ImageGenerationError, match="bukan gambar"):
+    def fake_http(method, url, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(method)
+        if url.endswith("/async"):
+            return json_response({"id": "12345678-1234-1234-1234-123456789abc"})
+        return json_response({"faulted": True})
+
+    provider = AIHordeImageProvider(http=fake_http)
+    with pytest.raises(ImageGenerationError, match="faulted"):
         provider.generate(prompt="x", negative_prompt="", width=10, height=10, seed=1)
+    assert calls == ["POST", "GET", "DELETE"]
 
 
 def test_fallback_provider_retries_then_uses_second_provider() -> None:
     primary = StubImageProvider(name="workers_ai", fail_times=5, fail_message="down")
-    fallback = StubImageProvider(name="pollinations")
+    fallback = StubImageProvider(name="ai_horde")
     sleeps: list[float] = []
 
     image, errors = generate_image_with_fallback(
@@ -175,7 +189,7 @@ def test_fallback_provider_retries_then_uses_second_provider() -> None:
         sleep=sleeps.append,
     )
 
-    assert image.provider == "pollinations"
+    assert image.provider == "ai_horde"
     assert len(primary.calls) == 2
     assert [call["seed"] for call in primary.calls] == [10, 11]
     assert len(fallback.calls) == 1
@@ -186,9 +200,9 @@ def test_fallback_provider_retries_then_uses_second_provider() -> None:
 
 def test_fallback_waits_for_retry_hint_before_next_attempt() -> None:
     provider = StubImageProvider(
-        name="pollinations",
+        name="ai_horde",
         fail_times=1,
-        fail_message="Pollinations HTTP 402: Free limit reached. Retry after 38s",
+        fail_message="AI Horde HTTP 429: Free limit reached. Retry after 38s",
     )
     sleeps: list[float] = []
 
@@ -203,14 +217,14 @@ def test_fallback_waits_for_retry_hint_before_next_attempt() -> None:
         sleep=sleeps.append,
     )
 
-    assert image.provider == "pollinations"
+    assert image.provider == "ai_horde"
     assert len(errors) == 1
     assert sleeps == [39.0]
 
 
 def test_fallback_provider_raises_after_all_attempts_fail() -> None:
     primary = StubImageProvider(name="workers_ai", fail_times=10, fail_message="down")
-    fallback = StubImageProvider(name="pollinations", fail_times=10, fail_message="timeout")
+    fallback = StubImageProvider(name="ai_horde", fail_times=10, fail_message="timeout")
 
     with pytest.raises(ImageGenerationError, match="timeout"):
         generate_image_with_fallback(
@@ -233,7 +247,7 @@ def test_build_image_provider_selection() -> None:
     assert build_image_provider("none", settings, media) is None
     assert isinstance(build_image_provider("workers_ai", settings, media), WorkersAIImageProvider)
     assert isinstance(
-        build_image_provider("pollinations", settings, media), PollinationsImageProvider
+        build_image_provider("ai_horde", settings, media), AIHordeImageProvider
     )
     with pytest.raises(ImageGenerationError, match="tidak dikenal"):
         build_image_provider("midjourney", settings, media)

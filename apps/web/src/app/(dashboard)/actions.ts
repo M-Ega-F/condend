@@ -626,9 +626,10 @@ export async function saveAiSettingsAction(
   const ai = asRecord((current ?? [])[0]?.value);
   ai.text_model = model;
   ai.prompt_version = promptVersion;
-  if (imageProvider) {
+  if (imageProvider === "workers_ai" || imageProvider === "none") {
     ai.image_provider = imageProvider;
   }
+  ai.image_fallback = "ai_horde";
 
   for (const [key, value] of [
     ["ai", ai],
@@ -661,8 +662,8 @@ export async function saveVideoSettingsAction(
   if (durationMin < 10 || durationMax > 180 || durationMax < durationMin) {
     return { ok: false, message: "Durasi harus 10-180 detik dengan batas maksimal di atas minimal." };
   }
-  if (scenesMin < 1 || scenesMax > 12 || scenesMax < scenesMin) {
-    return { ok: false, message: "Jumlah scene harus 1-12 dengan maksimal di atas minimal." };
+  if (scenesMin < 3 || scenesMax > 12 || scenesMax < scenesMin) {
+    return { ok: false, message: "Jumlah scene harus 3-12 dengan maksimal di atas minimal." };
   }
   if (retentionDays < 1 || retentionDays > 365) {
     return { ok: false, message: "Retensi harus 1-365 hari." };

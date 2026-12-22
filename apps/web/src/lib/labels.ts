@@ -226,6 +226,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   gemini: "Gemini",
   workers_ai: "Workers AI",
   pollinations: "Pollinations",
+  ai_horde: "AI Horde",
   edge_tts: "Edge TTS",
   piper: "Piper",
   northflank: "Northflank",

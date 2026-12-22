@@ -56,7 +56,7 @@ RSS Sources → Article Collection → Full Article Extraction → Deduplication
 
 | Aspek | Full Auto | Semi Auto (manual clips) |
 |---|---|---|
-| Visual | Gambar AI (Workers AI FLUX / Pollinations) dianimasikan + motion graphics | Klip video dibuat pengguna di tool eksternal, diunggah per scene |
+| Visual | Gambar AI (Workers AI FLUX / AI Horde) dianimasikan + motion graphics | Klip video dibuat pengguna di tool eksternal, diunggah per scene |
 | Voice-over | Edge TTS otomatis | Edge TTS otomatis (audio klip dibuang secara default) |
 | Subtitle, musik, transisi, render, QC | Otomatis | Otomatis |
 | Intervensi manusia | Hanya approval (configurable) | Generate & upload klip per scene + approval |
@@ -327,8 +327,8 @@ Requirements:
 Sistem menghasilkan aset visual otomatis berdasarkan storyboard.
 
 Requirements:
-- Generate gambar AI melalui Cloudflare Workers AI (FLUX schnell), fallback Pollinations.
-- Batasi 3–6 gambar per video; gambar boleh dipakai ulang antar scene dengan motion berbeda.
+- Generate gambar AI melalui Cloudflare Workers AI (FLUX schnell), fallback AI Horde.
+- Untuk produksi otomatis dengan prompt v2, gunakan satu gambar per kalimat (3–12 scene). Durasi gambar mengikuti audio kalimat dan jeda singkat.
 - Prompt gambar mencakup gaya konsisten, komposisi vertikal, tanpa teks/watermark/logo.
 - Terapkan motion preset saat render (bukan video generation).
 - Motion graphics: kartu statistik, lower third, judul scene, kutipan, transisi.
@@ -554,7 +554,7 @@ Controls:
 | Media storage | Cloudflare R2 |
 | Dashboard | Next.js + TypeScript di Vercel Hobby |
 | AI text processing | Google Gemini API (free tier) |
-| AI image generation | Cloudflare Workers AI (FLUX schnell), fallback Pollinations |
+| AI image generation | Cloudflare Workers AI (FLUX schnell), fallback AI Horde |
 | Voice-over | Edge TTS, fallback Piper/Kokoro |
 | Video composition | ffmpeg + libass (di job render Northflank) |
 | Article extraction | trafilatura + feedparser |
@@ -588,7 +588,7 @@ Semua layanan pihak ketiga diintegrasikan melalui provider adapter yang configur
 │ video, gambar, audio, srt│
 └──────────────────────────┘
 
-Provider eksternal: Gemini, Workers AI/Pollinations, Edge TTS, Pixabay Music
+Provider eksternal: Gemini, Workers AI/AI Horde, Edge TTS, Pixabay Music
 ```
 
 ### 6.3 Orkestrasi & Queue
@@ -618,7 +618,7 @@ Setiap modul harus dapat dieksekusi dan dipulihkan secara independen.
 ### 6.5 Provider Adapters
 
 - `TextAIProvider` — Gemini (default).
-- `ImageProvider` — Workers AI (default), Pollinations (fallback).
+- `ImageProvider` — Workers AI (default), AI Horde (fallback).
 - `TTSProvider` — Edge TTS (default), Piper/Kokoro (fallback).
 - `ExtractionProvider` — trafilatura (default), fallback eksternal gratis.
 - `StorageProvider` — R2 (S3-compatible).
@@ -1039,7 +1039,7 @@ Acceptance criteria:
 | Format | Vertical 9:16, 1080 × 1920, 30 fps |
 | Duration | 45–90 detik |
 | AI text engine | Google Gemini (free tier) |
-| AI image engine | Cloudflare Workers AI (FLUX), fallback Pollinations |
+| AI image engine | Cloudflare Workers AI (FLUX), fallback AI Horde |
 | Voice-over | Edge TTS, fallback Piper/Kokoro |
 | Video composition | ffmpeg + libass |
 | Worker host | Northflank Sandbox |
@@ -1092,7 +1092,7 @@ Membangun platform produksi konten otomatis yang andal, 100% cloud dan free-tier
 | Kredit Northflank $20/bulan | Worker + render terbatas | Worker 0.5 vCPU/1 GB; render di job 1 vCPU/2 GB; concurrency 1 |
 | Supabase free bisa pause saat idle | Dashboard/queue tidak tersedia | Worker always-on melakukan aktivitas rutin |
 | Gemini free tier rate limit & data training | Analisis gagal saat limit | Pacing, retry, batas harian, fallback model |
-| Workers AI neuron harian terbatas | Gambar gagal | Batasi 3–6 gambar/video; fallback Pollinations |
+| Workers AI neuron harian terbatas | Gambar gagal | Batasi hingga 12 gambar/video; fallback AI Horde |
 | Edge TTS unofficial | Layanan bisa berubah | Adapter fallback Piper/Kokoro |
 | R2 10 GB | Storage penuh | Hapus video setelah terbit; lifecycle policy; monitor |
 | Vercel Hobby non-komersial | Batasan penggunaan | Gunakan untuk MVP/personal; upgrade bila komersial |

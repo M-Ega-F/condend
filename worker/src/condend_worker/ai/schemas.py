@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel
@@ -75,7 +76,14 @@ def validate_analysis(result: AnalysisResult) -> None:
         raise ContentValidationError("rejection_reason is required when rejected")
 
 
-def validate_script(result: ScriptResult) -> None:
+def _without_title_periods(text: str) -> str:
+    return re.sub(r"\b(Dr|dr|Prof|Ir|H|Sdr|Bpk|Ibu|No|Rp|PT|CV|Tbk)\.", r"\1", text)
+
+
+def validate_script(
+    result: ScriptResult, *, one_sentence_per_scene: bool = False, scene_limit: int = 12,
+    scene_min: int = 3,
+) -> None:
     for name in ("hook", "context", "main_story", "closing", "full_text"):
         if not _non_empty(getattr(result, name)):
             raise ContentValidationError(f"{name} must not be empty")
@@ -86,12 +94,32 @@ def validate_script(result: ScriptResult) -> None:
     words = len(result.full_text.split())
     if not 60 <= words <= 260:
         raise ContentValidationError(f"full_text word count out of range: {words}")
+    if one_sentence_per_scene:
+        normalized = _without_title_periods(result.full_text.strip())
+        sentences = re.split(r"(?<=[.!?])\s+", normalized)
+        if (
+            not normalized.endswith((".", "!", "?"))
+            or not scene_min <= len(sentences) <= scene_limit
+        ):
+            raise ContentValidationError(
+                f"full_text must contain {scene_min}-{scene_limit} sentences"
+            )
 
 
-def validate_storyboard(result: StoryboardResult, *, production_mode: str) -> None:
+def validate_storyboard(
+    result: StoryboardResult,
+    *,
+    production_mode: str,
+    one_sentence_per_scene: bool = False,
+    script_text: str | None = None,
+    scene_limit: int = 12,
+    scene_min: int = 3,
+) -> None:
     scenes = result.scenes
-    if not 3 <= len(scenes) <= 6:
-        raise ContentValidationError("storyboard must have 3-6 scenes")
+    maximum = scene_limit if one_sentence_per_scene and production_mode == "auto" else 6
+    minimum = scene_min if one_sentence_per_scene and production_mode == "auto" else 3
+    if not minimum <= len(scenes) <= maximum:
+        raise ContentValidationError(f"storyboard must have {minimum}-{maximum} scenes")
     total = sum(scene.duration_seconds for scene in scenes)
     if not 45 <= total <= 90:
         raise ContentValidationError(f"total scene duration out of range: {total}")
@@ -100,7 +128,18 @@ def validate_storyboard(result: StoryboardResult, *, production_mode: str) -> No
         if production_mode == "auto"
         else {"manual_clip", "motion_graphic"}
     )
+    if one_sentence_per_scene and production_mode == "auto":
+        allowed = {"ai_image"}
+        if script_text is not None:
+            spoken = " ".join(" ".join(scene.narration.split()) for scene in scenes)
+            if spoken != " ".join(script_text.split()):
+                raise ContentValidationError("scene narration must reproduce the complete script")
     for position, scene in enumerate(scenes, start=1):
+        if one_sentence_per_scene and production_mode == "auto":
+            # Ignore common Indonesian titles and decimal punctuation.
+            narration = _without_title_periods(scene.narration)
+            if re.search(r"[.!?]+\s+\S", narration.strip()):
+                raise ContentValidationError(f"scene {position}: narration must be one sentence")
         if scene.scene_order != position:
             raise ContentValidationError("scene_order must be sequential starting at 1")
         if scene.duration_seconds <= 0:

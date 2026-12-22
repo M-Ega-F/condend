@@ -155,12 +155,13 @@ class PostgresJobStore:
             rows = conn.execute(
                 """
                 select key, value from public.app_settings
-                 where key in ('language', 'tone', 'ai', 'approval_required',
+                 where key in ('language', 'tone', 'ai', 'video', 'approval_required',
                                'eligibility_min_score')
                 """
             ).fetchall()
         values = {row["key"]: row["value"] for row in rows}
         ai = values.get("ai") if isinstance(values.get("ai"), dict) else {}
+        video = values.get("video") if isinstance(values.get("video"), dict) else {}
         return {
             "language": values.get("language") or "id",
             "tone": values.get("tone") or "informatif",
@@ -168,6 +169,8 @@ class PostgresJobStore:
             "model": ai.get("text_model") or "gemini-2.5-flash",
             "approval_required": bool(values.get("approval_required", True)),
             "min_score": int(values.get("eligibility_min_score") or 60),
+            "scene_limit": max(3, min(12, int(video.get("scenes_max") or 6))),
+            "scene_min": max(3, min(12, int(video.get("scenes_min") or 3))),
         }
 
     def get_analysis(self, article_id: str) -> dict[str, Any] | None:

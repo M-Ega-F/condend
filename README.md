@@ -18,7 +18,7 @@ Status saat ini: **Fase 1 sampai Fase 6 selesai di tingkat kode**. Verifikasi lo
 | Media | Cloudflare R2 | Video final, gambar scene, audio, subtitle, thumbnail |
 | Dashboard | Vercel Hobby (Next.js 16) | Ringkasan, Sumber, Artikel, Antrean, Gagal, Video (library), Aktivitas, Pengaturan, Biaya dan kuota |
 | AI teks | Google Gemini free tier | Analisis artikel, eligibility, script, storyboard (Fase 3) |
-| Gambar AI | Cloudflare Workers AI FLUX schnell, fallback Pollinations | Visual scene (Fase 4) |
+| Gambar AI | Cloudflare Workers AI FLUX schnell, fallback AI Horde | Visual scene (Fase 4) |
 | Suara | Edge TTS, fallback Piper/Kokoro | Narasi (Fase 4) |
 | Render | GitHub Actions + ffmpeg/libass | MP4 9:16 H.264 High + AAC (Fase 4); Northflank tersedia sebagai fallback |
 | CI/CD | GitHub Actions + integrasi Git Vercel | Lint, typecheck, build, test, lalu trigger build Northflank |
@@ -196,7 +196,7 @@ Detail perintah worker dan integration test ada di `worker/README.md`.
 | Kriteria PRD | Cara verifikasi | Status |
 |---|---|---|
 | Artikel eligible menghasilkan script individual | Antrekan artikel di halaman Artikel atau `condend-worker enqueue --article-id <uuid>`, lalu jalankan `serve --once` dengan `GEMINI_API_KEY` | Terverifikasi lokal dengan generator tiruan; uji Gemini asli menunggu `GEMINI_API_KEY` |
-| Script dan storyboard mengikuti struktur wajib | Validasi worker: hook/konteks/cerita/fakta/penutup, 3-6 scene, total 45-90 detik | Terverifikasi lewat unit test dan halaman review `/antrean/<id>` |
+| Script dan storyboard mengikuti struktur wajib | Validasi worker: hook/konteks/cerita/fakta/penutup, 3-12 scene pada prompt v2, total 45-90 detik | Terverifikasi lewat unit test dan halaman review `/antrean/<id>` |
 | Output tidak valid ditolak/diregenerasi | Satu kali regenerasi dengan instruksi perbaikan, lalu job gagal | Terverifikasi lewat unit test |
 | Sumber asli tetap terlacak | `article_analysis.article_id`, `video_scripts.article_id`, `video_scenes.job_id`, `model` dan `prompt_version` tercatat | Terverifikasi secara skema dan UI review |
 
@@ -244,3 +244,8 @@ QC nyata terhadap provider cloud (Workers AI, Edge TTS jaringan, R2) menunggu kr
 Sudah ada: monorepo, migrasi schema + RPC antrean video/ingestion/render/retry + RLS, dashboard admin (login, Ringkasan, Sumber, Artikel, Antrean dengan filter, aksi retry/cancel, dan detail review, Gagal, Video library dengan filter dan detail pemutar/QC/unduhan/hapus file, Aktivitas dengan filter, Pengaturan AI dan video, Biaya dan kuota dengan kill switch, tema terang/gelap), worker (loop klaim job, heartbeat lease, retry dengan exponential backoff, health endpoint, CLI `rss-poll`/`enqueue`/`render`/`retention-cleanup`/`r2-setup`), polling RSS dengan batas 5 artikel per hari WIB, impor historis dari sitemap, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, mesin konten AI Gemini (analisis, eligibility, script berversi, storyboard tervalidasi, prompt pack), pipeline media (gambar AI + fallback, motion graphics, Edge TTS + fallback, subtitle SRT/ASS, musik + ducking, render ffmpeg, QC ffprobe, unggah R2, retensi), mode semi auto (prompt pack, unggah klip per scene, validasi ffprobe, assembly, render), kuota dan kill switch, CI, dan workflow deploy worker.
 
 Yang masih menunggu: provisioning cloud penuh (kredensial Gemini, Cloudflare/R2, Northflank, Supabase) dan push migrasi Fase 3 sampai 6 ke Supabase Cloud. Lihat `PRD.md` untuk spesifikasi lengkap.
+
+
+### Gambar per kalimat
+
+Prompt v2 membuat satu gambar per kalimat untuk mode otomatis. Durasi mengikuti audio TTS tiap kalimat ditambah jeda singkat. Jika total audio terlalu pendek untuk batas video, perpanjang script dan buat ulang storyboard. Jalankan migrasi `20261222090007_horde_sentence_visuals.sql` sebelum membuat konten baru. Cloudflare FLUX menjadi utama dan AI Horde menjadi cadangan.

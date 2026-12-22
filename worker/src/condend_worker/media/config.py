@@ -136,7 +136,7 @@ DEFAULT_IMAGE_NEGATIVE = (
 class MediaSettings:
     image_provider: str = "workers_ai"
     image_model: str = "flux-1-schnell"
-    image_fallback: str = "pollinations"
+    image_fallback: str = "ai_horde"
     image_steps: int = 4
     image_style: str = DEFAULT_IMAGE_STYLE
     image_negative_suffix: str = DEFAULT_IMAGE_NEGATIVE
@@ -171,9 +171,11 @@ class MediaSettings:
         ]
 
         return cls(
-            image_provider=_str(ai.get("image_provider"), "workers_ai"),
-            image_model=_str(ai.get("image_model"), "flux-1-schnell"),
-            image_fallback=_str(ai.get("image_fallback"), "pollinations"),
+            image_provider=(
+                "none" if _str(ai.get("image_provider"), "workers_ai") == "none" else "workers_ai"
+            ),
+            image_model="flux-1-schnell",
+            image_fallback="ai_horde",
             image_steps=_int(ai.get("image_steps"), 4, minimum=1),
             image_style=_str(style.get("style"), DEFAULT_IMAGE_STYLE),
             image_negative_suffix=_str(style.get("negative_suffix"), DEFAULT_IMAGE_NEGATIVE),

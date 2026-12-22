@@ -94,9 +94,9 @@ export function AiSettingsForm({
           className={INPUT_CLASS}
         >
           <option value="workers_ai">Cloudflare Workers AI (FLUX)</option>
-          <option value="pollinations">Pollinations</option>
           <option value="none">Tanpa gambar AI (mode klip manual)</option>
         </select>
+        <p className={HINT_CLASS}>AI Horde digunakan sebagai cadangan jika Cloudflare gagal.</p>
       </div>
       <div>
         <label htmlFor="ai-language" className={LABEL_CLASS}>
@@ -209,7 +209,7 @@ export function VideoSettingsForm({
           name="scenes_min"
           type="number"
           inputMode="numeric"
-          min={1}
+          min={3}
           max={12}
           required
           defaultValue={scenesMin}
@@ -225,7 +225,7 @@ export function VideoSettingsForm({
           name="scenes_max"
           type="number"
           inputMode="numeric"
-          min={1}
+          min={3}
           max={12}
           required
           defaultValue={scenesMax}

@@ -90,7 +90,7 @@
 
 **Files:** `worker/src/condend_worker/ai/gemini.py`, `worker/src/condend_worker/media/images.py`, `worker/README.md`.
 
-- [ ] Inventarisasi data yang dikirim ke Gemini, Cloudflare, dan fallback Pollinations, termasuk prompt di URL.
+- [ ] Inventarisasi data yang dikirim ke Gemini, Cloudflare, dan fallback AI Horde, termasuk prompt di URL.
 - [ ] Tinjau kebijakan retensi, persetujuan penggunaan data, dan kebutuhan fallback. Dokumentasikan tujuan serta data yang boleh dikirim.
 - [ ] Minimalkan atau redaksi data sensitif sebelum pengiriman. Sediakan opsi menonaktifkan fallback bila kebijakan melarangnya.
 - [ ] Uji dengan HTTP mock bahwa data sensitif sintetis tidak dikirim dan fallback yang dinonaktifkan tidak dipanggil.

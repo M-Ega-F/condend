@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from condend_worker.config import Settings
+from condend_worker.media.config import MediaSettings
 from condend_worker.pipeline.media import (
     MediaPipeline,
     MediaPipelineError,
@@ -137,6 +138,38 @@ def test_compute_timeline_raises_when_narration_exceeds_max() -> None:
 
     with pytest.raises(MediaPipelineError, match="Tidak ada scene"):
         compute_timeline([], min_total_seconds=45, max_total_seconds=90)
+
+
+def test_sentence_timeline_uses_audio_and_rejects_excess_padding() -> None:
+    slots = compute_timeline(
+        [("a", 1, 10.0), ("b", 2, 15.0), ("c", 3, 20.0)],
+        min_total_seconds=45,
+        max_total_seconds=90,
+        pad_to_minimum=False,
+    )
+    assert [slot.duration_seconds for slot in slots] == [10.45, 15.45, 20.45]
+    with pytest.raises(MediaPipelineError, match="Perpanjang script"):
+        compute_timeline(
+            [("a", 1, 2.0)], min_total_seconds=45, max_total_seconds=90, pad_to_minimum=False
+        )
+
+
+def test_sentence_visuals_generate_each_scene_even_with_identical_prompt(tmp_path: Path) -> None:
+    scenes = [scene(1, prompt="Gedung"), scene(2, prompt="Gedung"), scene(3, prompt="Gedung")]
+    store, job_id, _article, _script = make_store(scenes)
+    image = StubImageProvider(name="workers_ai")
+    pipeline = make_pipeline(store, LocalStorage(tmp_path / "media"), image_providers=[image])
+    result = pipeline._prepare_assets(
+        job_id=job_id,
+        article_id="article-1",
+        media_settings=MediaSettings.from_row(media_row()),
+        scenes=store.scenes,
+        seed_salt="",
+        sentence_visuals=True,
+    )
+    assert result["generated_ai"] == 3
+    assert len(image.calls) == 3
+    assert len({item["asset_id"] for item in store.scenes}) == 3
 
 
 @requires_ffmpeg
@@ -320,7 +353,7 @@ def test_prepare_falls_back_to_second_image_provider_and_records_errors(tmp_path
     store, job_id, article, script = make_store(scenes)
     storage = LocalStorage(tmp_path / "media")
     primary = StubImageProvider(name="workers_ai", fail_times=5, fail_message="API down")
-    fallback = StubImageProvider(name="pollinations")
+    fallback = StubImageProvider(name="ai_horde")
     sleeps: list[float] = []
     pipeline = MediaPipeline(
         store,
@@ -338,7 +371,7 @@ def test_prepare_falls_back_to_second_image_provider_and_records_errors(tmp_path
     assert len(fallback.calls) == 1
     assert sleeps == [0.5]
     ai_asset = next(asset for asset in store.media_assets if asset["type"] == "ai_image")
-    assert ai_asset["provider"] == "pollinations"
+    assert ai_asset["provider"] == "ai_horde"
     assert any("workers_ai" in error for error in ai_asset["metadata"]["provider_errors"])
     warning_logs = [
         log
@@ -347,7 +380,7 @@ def test_prepare_falls_back_to_second_image_provider_and_records_errors(tmp_path
     ]
     assert warning_logs and warning_logs[0]["details"]["fallback_used"] is True
     usage_providers = [r["provider"] for r in store.usage_records if r["usage_type"] == "image"]
-    assert usage_providers == ["pollinations"]
+    assert usage_providers == ["ai_horde"]
 
 
 @requires_ffmpeg
@@ -360,7 +393,7 @@ def test_prepare_skips_workers_ai_when_daily_image_quota_is_exhausted(tmp_path: 
     )
     storage = LocalStorage(tmp_path / "media")
     primary = StubImageProvider(name="workers_ai")
-    fallback = StubImageProvider(name="pollinations")
+    fallback = StubImageProvider(name="ai_horde")
     pipeline = make_pipeline(store, storage, image_providers=[primary, fallback])
 
     pipeline.prepare(job_id=job_id, article=article, script=script)
@@ -368,7 +401,7 @@ def test_prepare_skips_workers_ai_when_daily_image_quota_is_exhausted(tmp_path: 
     assert primary.calls == []
     assert len(fallback.calls) == 1
     ai_asset = next(asset for asset in store.media_assets if asset["type"] == "ai_image")
-    assert ai_asset["provider"] == "pollinations"
+    assert ai_asset["provider"] == "ai_horde"
 
 
 @requires_ffmpeg
@@ -381,7 +414,7 @@ def test_prepare_image_failure_marks_scene_failed_and_raises(tmp_path: Path) -> 
         storage,
         image_providers=[
             StubImageProvider(name="workers_ai", fail_times=9, fail_message="down"),
-            StubImageProvider(name="pollinations", fail_times=9, fail_message="down too"),
+            StubImageProvider(name="ai_horde", fail_times=9, fail_message="down too"),
         ],
     )
 

@@ -62,7 +62,9 @@ class Settings(BaseSettings):
     # -- Phase 4 media providers -----------------------------------------
     cf_account_id: str | None = None
     cf_api_token: str | None = None
-    pollinations_base_url: str = "https://image.pollinations.ai"
+    ai_horde_api_key: str = "0000000000"
+    ai_horde_model: str = "AlbedoBase XL (SDXL)"
+    ai_horde_timeout_seconds: int = Field(default=300, ge=30, le=1800)
     image_request_timeout_seconds: float = Field(default=90.0, ge=5, le=300)
     piper_executable: str | None = None
     piper_model_path: str | None = None

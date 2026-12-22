@@ -95,6 +95,7 @@ def compute_timeline(
     max_total_seconds: float,
     preferred_gap_seconds: float = 0.45,
     minimum_gap_seconds: float = 0.12,
+    pad_to_minimum: bool = True,
 ) -> list[TimelineSlot]:
     """Build scene start/duration values that honor narration and 45-90s bounds."""
     if not scene_audio_durations:
@@ -117,6 +118,12 @@ def compute_timeline(
     target_total = raw_total
     bonus = 0.0
     if raw_total < min_total_seconds:
+        if not pad_to_minimum:
+            raise MediaPipelineError(
+                "audio_generating",
+                f"Narasi dan jeda hanya {raw_total:.1f} detik, kurang dari "
+                f"{min_total_seconds:g} detik. Perpanjang script lalu buat ulang storyboard.",
+            )
         target_total = min_total_seconds
         bonus = (min_total_seconds - raw_total) / count
 
@@ -257,6 +264,7 @@ class MediaPipeline:
                     media_settings=media_settings,
                     scenes=scenes,
                     seed_salt=seed_salt,
+                    sentence_visuals=script.get("prompt_version") == "v2",
                 )
             except MediaPipelineError:
                 raise
@@ -465,6 +473,8 @@ class MediaPipeline:
     def _image_providers(self, media_settings: MediaSettings) -> list[ImageProvider]:
         if self._image_providers_override is not None:
             return list(self._image_providers_override)
+        if media_settings.image_provider == "none":
+            return []
         providers: list[ImageProvider] = []
         for name in (media_settings.image_provider, media_settings.image_fallback):
             if not name or name.strip().lower() == "none":
@@ -489,6 +499,7 @@ class MediaPipeline:
         media_settings: MediaSettings,
         scenes: list[dict[str, Any]],
         seed_salt: str,
+        sentence_visuals: bool = False,
     ) -> dict[str, Any]:
         storage = self._storage()
         ordered = sorted(scenes, key=lambda item: int(item.get("scene_order") or 0))
@@ -608,7 +619,7 @@ class MediaPipeline:
             prompt, negative = build_image_prompt(scene, media_settings)
             cache_key = _normalized_prompt_key(prompt)
             cached = prompt_cache.get(cache_key)
-            if cached is not None:
+            if cached is not None and not sentence_visuals:
                 self._store.update_scene_asset(
                     scene_id,
                     asset_id=str(cached["id"]),
@@ -629,7 +640,11 @@ class MediaPipeline:
                     },
                 )
                 continue
-            if len(unique_ai_assets) >= max_unique_ai and first_ai_asset is not None:
+            if (
+                not sentence_visuals
+                and len(unique_ai_assets) >= max_unique_ai
+                and first_ai_asset is not None
+            ):
                 self._store.update_scene_asset(
                     scene_id,
                     asset_id=str(first_ai_asset["id"]),
@@ -688,7 +703,7 @@ class MediaPipeline:
                 provider_errors = [part.strip() for part in str(exc).split(";") if part.strip()]
                 message = (
                     f"Gagal membuat gambar AI scene {order} setelah retry dan fallback: {exc}. "
-                    "Periksa CF_ACCOUNT_ID/CF_API_TOKEN atau koneksi Pollinations, "
+                    "Periksa CF_ACCOUNT_ID/CF_API_TOKEN atau koneksi AI Horde, "
                     "lalu regenerate video."
                 )
                 self._store.update_scene_asset(
@@ -949,6 +964,7 @@ class MediaPipeline:
             ],
             min_total_seconds=media_settings.video.duration_min_seconds,
             max_total_seconds=media_settings.video.duration_max_seconds,
+            pad_to_minimum=script.get("prompt_version") != "v2",
         )
         self._store.update_scene_timeline(
             job_id,

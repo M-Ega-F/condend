@@ -62,6 +62,8 @@ class ContentSettings:
     model: str
     approval_required: bool
     min_score: int
+    scene_limit: int = 12
+    scene_min: int = 3
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> ContentSettings:
@@ -72,6 +74,8 @@ class ContentSettings:
             model=str(row.get("model") or "gemini-2.5-flash"),
             approval_required=bool(row.get("approval_required", True)),
             min_score=int(row.get("min_score") or 60),
+            scene_limit=max(3, min(12, int(row.get("scene_limit") or 12))),
+            scene_min=max(3, min(12, int(row.get("scene_min") or 3))),
         )
 
 
@@ -142,6 +146,8 @@ def generate_script(
         load_prompt(settings.prompt_version, "script"),
         language=settings.language,
         tone=settings.tone,
+        scene_limit=str(settings.scene_limit),
+        scene_min=str(settings.scene_min),
         title=str(article.get("title") or ""),
         analysis=json.dumps(analysis_payload, ensure_ascii=False, indent=2),
         article=_article_text(article),
@@ -151,7 +157,12 @@ def generate_script(
         system=SCRIPT_SYSTEM,
         prompt=prompt,
         schema=ScriptResult,
-        validator=validate_script,
+        validator=lambda value: validate_script(
+            value,
+            one_sentence_per_scene=settings.prompt_version == "v2",
+            scene_limit=settings.scene_limit,
+            scene_min=settings.scene_min,
+        ),
     )
     _record_gemini_usage(store, job_id)
     assert isinstance(result, ScriptResult)
@@ -194,8 +205,11 @@ def generate_storyboard(
     job_id: str,
     production_mode: str,
 ) -> list[dict[str, Any]]:
+    version = str(script.get("prompt_version") or settings.prompt_version)
     prompt = render_prompt(
-        load_prompt(settings.prompt_version, "storyboard"),
+        load_prompt(version, "storyboard"),
+        scene_limit=str(settings.scene_limit),
+        scene_min=str(settings.scene_min),
         production_mode=production_mode,
         title=str(article.get("title") or ""),
         script=str(script.get("full_text") or ""),
@@ -205,7 +219,14 @@ def generate_storyboard(
         system=STORYBOARD_SYSTEM,
         prompt=prompt,
         schema=StoryboardResult,
-        validator=lambda value: validate_storyboard(value, production_mode=production_mode),
+        validator=lambda value: validate_storyboard(
+            value,
+            production_mode=production_mode,
+            one_sentence_per_scene=version == "v2",
+            script_text=str(script.get("full_text") or ""),
+            scene_limit=settings.scene_limit,
+            scene_min=settings.scene_min,
+        ),
     )
     _record_gemini_usage(store, job_id)
     assert isinstance(result, StoryboardResult)

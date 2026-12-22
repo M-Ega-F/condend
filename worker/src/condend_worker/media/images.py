@@ -9,11 +9,13 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import urlsplit
+from uuid import UUID
 
 from PIL import Image
 
 from condend_worker.config import Settings
+from condend_worker.ingest.fetch import FetchError, fetch_url
 from condend_worker.media.config import MediaSettings
 from condend_worker.net import HttpResponse, http_request
 
@@ -155,7 +157,7 @@ class WorkersAIImageProvider(ImageProvider):
             "POST",
             url,
             headers={"Authorization": f"Bearer {self._api_token}"},
-            data={"prompt": prompt, "steps": self._steps},
+            data={"prompt": prompt, "steps": self._steps, "seed": seed},
             timeout=self._timeout,
         )
         if response.status != 200:
@@ -204,21 +206,27 @@ class WorkersAIImageProvider(ImageProvider):
         )
 
 
-class PollinationsImageProvider(ImageProvider):
-    name = "pollinations"
+class AIHordeImageProvider(ImageProvider):
+    name = "ai_horde"
 
     def __init__(
         self,
         *,
-        base_url: str = "https://image.pollinations.ai",
-        model: str = "flux",
-        timeout: float = 90.0,
+        api_key: str = "0000000000",
+        model: str = "AlbedoBase XL (SDXL)",
+        timeout: float = 300.0,
         http: HTTP_CALLABLE = http_request,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        download: Callable[..., Any] = fetch_url,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key or "0000000000"
         self._model = model
         self._timeout = timeout
         self._http = http
+        self._sleep = sleep
+        self._clock = clock
+        self._download = download
 
     def generate(
         self,
@@ -229,36 +237,102 @@ class PollinationsImageProvider(ImageProvider):
         height: int,
         seed: int,
     ) -> GeneratedImage:
-        query = (
-            f"width={int(width)}&height={int(height)}&model={quote(self._model)}"
-            f"&nologo=true&seed={int(seed)}"
+        # SDXL accepts dimensions in multiples of 64. Preserve the portrait ratio.
+        scale = max(1, min(width // 576, height // 1024, 2))
+        headers = {
+            "apikey": self._api_key,
+            "Client-Agent": "Condend:0.1:https://github.com/M-Ega-F/condend",
+        }
+        base = "https://aihorde.net/api/v2/generate"
+        response = self._http(
+            "POST",
+            f"{base}/async",
+            headers=headers,
+            data={
+                "prompt": f"{prompt} ### {negative_prompt}" if negative_prompt else prompt,
+                "params": {
+                    "width": 576 * scale, "height": 1024 * scale, "steps": 25,
+                    "sampler_name": "k_euler_a", "cfg_scale": 7.5,
+                    "seed": str(seed), "n": 1,
+                },
+                "models": [self._model],
+                "nsfw": False,
+                "censor_nsfw": True,
+                "replacement_filter": True,
+                "r2": True,
+            },
+            timeout=min(30.0, self._timeout),
+            max_bytes=1024 * 1024,
         )
-        if negative_prompt:
-            query += f"&negative_prompt={quote(negative_prompt[:400])}"
-        url = f"{self._base_url}/prompt/{quote(prompt, safe='')}?{query}"
-        response = self._http("GET", url, timeout=self._timeout)
-        if response.status != 200:
-            raise ImageGenerationError(
-                f"Pollinations HTTP {response.status}: {response.text[:300]}"
+        if not 200 <= response.status < 300:
+            raise ImageGenerationError(f"AI Horde submit HTTP {response.status}")
+        try:
+            request_id = str(UUID(response.json()["id"]))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ImageGenerationError("AI Horde request ID tidak valid") from exc
+        deadline = self._clock() + self._timeout
+        try:
+            while self._clock() < deadline:
+                check = self._http(
+                    "GET", f"{base}/check/{request_id}", headers=headers,
+                    timeout=min(30.0, self._timeout), max_bytes=1024 * 1024,
+                )
+                if check.status != 200:
+                    raise ImageGenerationError(f"AI Horde check HTTP {check.status}")
+                state = check.json()
+                if state.get("faulted"):
+                    raise ImageGenerationError("AI Horde generation faulted")
+                if state.get("done"):
+                    break
+                self._sleep(min(3.0, max(0.0, deadline - self._clock())))
+            else:
+                raise ImageGenerationError("AI Horde timeout")
+            result = self._http(
+                "GET", f"{base}/status/{request_id}", headers=headers,
+                timeout=min(30.0, self._timeout), max_bytes=32 * 1024 * 1024,
             )
-        if not response.body:
-            raise ImageGenerationError("Pollinations mengembalikan gambar kosong")
-        mime = _detect_mime(response.body)
-        width_px, height_px = _inspect_dimensions(response.body)
+            if result.status != 200:
+                raise ImageGenerationError(f"AI Horde status HTTP {result.status}")
+            generations = result.json().get("generations") or []
+            if not generations or generations[0].get("censored"):
+                raise ImageGenerationError("AI Horde tidak menghasilkan gambar yang dapat dipakai")
+            encoded = generations[0].get("img")
+            if not isinstance(encoded, str) or not encoded:
+                raise ImageGenerationError("AI Horde mengembalikan gambar kosong")
+            if encoded.startswith("https://") and urlsplit(encoded).hostname:
+                try:
+                    data = self._download(encoded, timeout=30, max_bytes=24 * 1024 * 1024).body
+                except FetchError as exc:
+                    raise ImageGenerationError("Unduhan gambar AI Horde gagal") from exc
+            else:
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                except ValueError as exc:
+                    raise ImageGenerationError("Gambar AI Horde tidak valid") from exc
+        except Exception:
+            # Cancel outstanding work when the local deadline or request fails.
+            try:
+                self._http("DELETE", f"{base}/status/{request_id}", headers=headers, timeout=10)
+            except Exception:
+                logger.warning("AI Horde cancellation failed")
+            raise
+        mime = _detect_mime(data)
+        width_px, height_px = _inspect_dimensions(data)
         return GeneratedImage(
-            data=response.body,
+            data=data,
             mime_type=mime,
             width=width_px,
             height=height_px,
-            provider="pollinations",
+            provider="ai_horde",
             model=self._model,
             license_info={
-                "name": f"Pollinations.ai ({self._model})",
-                "provider": "Pollinations",
+                "name": f"AI Horde ({self._model})",
+                "provider": "AI Horde",
                 "model": self._model,
-                "url": "https://pollinations.ai",
-                "license": "Free open image generation fallback (no stock/editorial source)",
+                "url": "https://aihorde.net/",
+                "license": "Subject to the selected model license and AI Horde terms",
                 "ai_generated": True,
+                "request_id": request_id,
             },
             prompt=prompt,
             seed=seed,
@@ -281,10 +355,11 @@ def build_image_provider(
             steps=media_settings.image_steps,
             timeout=settings.image_request_timeout_seconds,
         )
-    if provider == "pollinations":
-        return PollinationsImageProvider(
-            base_url=settings.pollinations_base_url,
-            timeout=settings.image_request_timeout_seconds,
+    if provider == "ai_horde":
+        return AIHordeImageProvider(
+            api_key=settings.ai_horde_api_key,
+            model=settings.ai_horde_model,
+            timeout=settings.ai_horde_timeout_seconds,
         )
     raise ImageGenerationError(f"provider gambar tidak dikenal: {name}")
 
@@ -333,10 +408,10 @@ def generate_image_with_fallback(
 
 
 __all__ = [
+    "AIHordeImageProvider",
     "GeneratedImage",
     "ImageGenerationError",
     "ImageProvider",
-    "PollinationsImageProvider",
     "WorkersAIImageProvider",
     "build_image_prompt",
     "build_image_provider",
