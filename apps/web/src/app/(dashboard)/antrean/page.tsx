@@ -102,7 +102,7 @@ export default async function QueuePage({
         </div>
       ) : (
         <div className="mt-6">
-          <JobList jobs={jobs} />
+          <JobList jobs={jobs} actions />
         </div>
       )}
     </>

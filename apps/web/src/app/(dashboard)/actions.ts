@@ -5,9 +5,20 @@ import { revalidatePath } from "next/cache";
 import type { ActionState } from "@/lib/action-state";
 import { requireAdmin } from "@/lib/auth";
 import { getManualClipSettings } from "@/lib/manual-clips";
+import { deleteMediaObject } from "@/lib/media-storage";
 import type { JobStatus } from "@/lib/types";
 
-const DASHBOARD_PATHS = ["/", "/sumber", "/artikel", "/antrean", "/video", "/aktivitas"] as const;
+const DASHBOARD_PATHS = [
+  "/",
+  "/sumber",
+  "/artikel",
+  "/antrean",
+  "/video",
+  "/aktivitas",
+  "/gagal",
+  "/pengaturan",
+  "/biaya",
+] as const;
 
 const REGENERATE_JOB_STATUSES: readonly JobStatus[] = ["completed", "failed", "cancelled"];
 
@@ -464,5 +475,267 @@ export async function regenerateVideoAction(formData: FormData): Promise<void> {
   }
   revalidatePath("/video");
   revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
+
+function asNumber(value: FormDataEntryValue | null, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export async function retryJobAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const jobId = String(formData.get("job_id") ?? "");
+  if (!jobId) {
+    return;
+  }
+  const { data, error } = await supabase.rpc("retry_video_job", { p_job_id: jobId });
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  const result = data as { ok?: boolean; reason?: string } | null;
+  if (!result?.ok) {
+    if (result?.reason === "wrong_status") {
+      throw new Error("Job ini tidak dalam status gagal, dibatalkan, atau dijadwalkan ulang.");
+    }
+    if (result?.reason === "not_found") {
+      throw new Error("Job tidak ditemukan.");
+    }
+    throw new Error(`Job tidak dapat diretur: ${result?.reason ?? "alasan tidak dikenal"}.`);
+  }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+export async function cancelJobAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const jobId = String(formData.get("job_id") ?? "");
+  if (!jobId) {
+    return;
+  }
+  const { data, error } = await supabase.rpc("cancel_video_job", { p_job_id: jobId });
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  const result = data as { ok?: boolean; reason?: string } | null;
+  if (!result?.ok) {
+    if (result?.reason === "already_finished") {
+      throw new Error("Job ini sudah selesai, gagal, atau dibatalkan.");
+    }
+    if (result?.reason === "not_found") {
+      throw new Error("Job tidak ditemukan.");
+    }
+    throw new Error(`Job tidak dapat dibatalkan: ${result?.reason ?? "alasan tidak dikenal"}.`);
+  }
+  revalidatePath(`/antrean/${jobId}`);
+  revalidateDashboard();
+}
+
+export async function toggleKillSwitchAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const next = formData.get("next") === "1";
+  const { error } = await supabase
+    .from("app_settings")
+    .upsert({ key: "kill_switch", value: next });
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  revalidatePath("/biaya");
+  revalidateDashboard();
+}
+
+export async function saveQuotaAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase } = await requireAdmin();
+  const dailyCap = Math.floor(asNumber(formData.get("daily_video_cap"), 10));
+  if (dailyCap < 0 || dailyCap > 100) {
+    return { ok: false, message: "Batas video harian harus antara 0 dan 100." };
+  }
+  const { data: current, error: readError } = await supabase
+    .from("app_settings")
+    .select("value")
+    .eq("key", "quota_limits")
+    .maybeSingle();
+  if (readError) {
+    return { ok: false, message: describeDbError(readError.message) };
+  }
+  const limits = asRecord((current as unknown as { value?: unknown } | null)?.value);
+  const merge = (provider: string, patch: Record<string, number>): void => {
+    limits[provider] = { ...asRecord(limits[provider]), ...patch };
+  };
+  merge("gemini", {
+    daily_request_limit: Math.floor(asNumber(formData.get("gemini_daily_request_limit"), 200)),
+  });
+  merge("workers_ai", {
+    daily_image_limit: Math.floor(asNumber(formData.get("workers_ai_daily_image_limit"), 60)),
+  });
+  merge("tts", {
+    daily_character_limit: Math.floor(
+      asNumber(formData.get("tts_daily_character_limit"), 60000),
+    ),
+  });
+  merge("r2", { max_storage_gb: asNumber(formData.get("r2_max_storage_gb"), 10) });
+
+  for (const [key, value] of [
+    ["daily_video_cap", dailyCap],
+    ["quota_limits", limits],
+  ] as const) {
+    const { error } = await supabase.from("app_settings").upsert({ key, value });
+    if (error) {
+      return { ok: false, message: describeDbError(error.message) };
+    }
+  }
+  revalidatePath("/biaya");
+  revalidateDashboard();
+  return { ok: true, message: "Batas kuota dan video harian disimpan." };
+}
+
+export async function saveAiSettingsAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase } = await requireAdmin();
+  const model = String(formData.get("text_model") ?? "").trim();
+  const promptVersion = String(formData.get("prompt_version") ?? "").trim();
+  const imageProvider = String(formData.get("image_provider") ?? "").trim();
+  const language = formData.get("language") === "en" ? "en" : "id";
+  const tone = String(formData.get("tone") ?? "").trim() || "informatif";
+  const approvalRequired = formData.get("approval_required") === "1";
+  if (!model) {
+    return { ok: false, message: "Model teks wajib diisi." };
+  }
+  if (!promptVersion) {
+    return { ok: false, message: "Versi prompt wajib diisi." };
+  }
+
+  const { data: current, error: readError } = await supabase
+    .from("app_settings")
+    .select("key, value")
+    .in("key", ["ai"]);
+  if (readError) {
+    return { ok: false, message: describeDbError(readError.message) };
+  }
+  const ai = asRecord((current ?? [])[0]?.value);
+  ai.text_model = model;
+  ai.prompt_version = promptVersion;
+  if (imageProvider) {
+    ai.image_provider = imageProvider;
+  }
+
+  for (const [key, value] of [
+    ["ai", ai],
+    ["language", language],
+    ["tone", tone],
+    ["approval_required", approvalRequired],
+  ] as const) {
+    const { error } = await supabase.from("app_settings").upsert({ key, value });
+    if (error) {
+      return { ok: false, message: describeDbError(error.message) };
+    }
+  }
+  revalidatePath("/pengaturan");
+  revalidateDashboard();
+  return { ok: true, message: "Pengaturan AI disimpan." };
+}
+
+export async function saveVideoSettingsAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const { supabase } = await requireAdmin();
+  const durationMin = Math.floor(asNumber(formData.get("duration_min_seconds"), 45));
+  const durationMax = Math.floor(asNumber(formData.get("duration_max_seconds"), 90));
+  const scenesMin = Math.floor(asNumber(formData.get("scenes_min"), 3));
+  const scenesMax = Math.floor(asNumber(formData.get("scenes_max"), 6));
+  const retentionDays = Math.floor(asNumber(formData.get("retention_days"), 3));
+  const defaultMode = formData.get("default_production_mode") === "manual_clips" ? "manual_clips" : "auto";
+
+  if (durationMin < 10 || durationMax > 180 || durationMax < durationMin) {
+    return { ok: false, message: "Durasi harus 10-180 detik dengan batas maksimal di atas minimal." };
+  }
+  if (scenesMin < 1 || scenesMax > 12 || scenesMax < scenesMin) {
+    return { ok: false, message: "Jumlah scene harus 1-12 dengan maksimal di atas minimal." };
+  }
+  if (retentionDays < 1 || retentionDays > 365) {
+    return { ok: false, message: "Retensi harus 1-365 hari." };
+  }
+
+  const { data: current, error: readError } = await supabase
+    .from("app_settings")
+    .select("key, value")
+    .eq("key", "video")
+    .maybeSingle();
+  if (readError) {
+    return { ok: false, message: describeDbError(readError.message) };
+  }
+  const video = asRecord((current as unknown as { value?: unknown } | null)?.value);
+  video.duration_min_seconds = durationMin;
+  video.duration_max_seconds = durationMax;
+  video.scenes_min = scenesMin;
+  video.scenes_max = scenesMax;
+
+  for (const [key, value] of [
+    ["video", video],
+    ["default_production_mode", defaultMode],
+    ["retention_days", retentionDays],
+  ] as const) {
+    const { error } = await supabase.from("app_settings").upsert({ key, value });
+    if (error) {
+      return { ok: false, message: describeDbError(error.message) };
+    }
+  }
+  revalidatePath("/pengaturan");
+  revalidateDashboard();
+  return { ok: true, message: "Pengaturan video disimpan." };
+}
+
+export async function deleteVideoFileAction(formData: FormData): Promise<void> {
+  const { supabase } = await requireAdmin();
+  const videoId = String(formData.get("video_id") ?? "");
+  if (!videoId) {
+    return;
+  }
+  const { data, error } = await supabase
+    .from("generated_videos")
+    .select("id, storage_key, subtitle_key, deleted_at")
+    .eq("id", videoId)
+    .maybeSingle();
+  if (error) {
+    throw new Error(describeDbError(error.message));
+  }
+  if (!data) {
+    throw new Error("Video tidak ditemukan.");
+  }
+  const row = data as {
+    id: string;
+    storage_key: string | null;
+    subtitle_key: string | null;
+    deleted_at: string | null;
+  };
+  if (row.deleted_at) {
+    return;
+  }
+  for (const key of [row.storage_key, row.subtitle_key]) {
+    if (key) {
+      await deleteMediaObject(key);
+    }
+  }
+  const { error: updateError } = await supabase
+    .from("generated_videos")
+    .update({ deleted_at: new Date().toISOString() })
+    .eq("id", videoId);
+  if (updateError) {
+    throw new Error(describeDbError(updateError.message));
+  }
+  revalidatePath(`/video/${videoId}`);
+  revalidatePath("/video");
   revalidateDashboard();
 }

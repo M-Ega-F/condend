@@ -413,6 +413,66 @@ class PostgresJobStore:
             )
             return cur.rowcount == 1
 
+    # -- Phase 6 reliability / quota ------------------------------------
+    def schedule_retry(
+        self,
+        job_id: str,
+        worker_id: str,
+        *,
+        stage: str,
+        error: str,
+        retry_count: int,
+        delay_seconds: int,
+        max_retries: int,
+    ) -> bool:
+        with self._pool.connection() as conn:
+            cur = conn.execute(
+                """
+                update public.video_jobs
+                   set status = 'retry_scheduled',
+                       current_stage = %s,
+                       last_error = left(%s, 4000),
+                       retry_count = %s,
+                       max_retries = %s,
+                       next_attempt_at = now() + make_interval(secs => %s),
+                       lease_owner = null,
+                       lease_expires_at = null,
+                       updated_at = now()
+                 where id = %s::uuid
+                   and lease_owner = %s
+                   and status not in ('completed', 'cancelled')
+                """,
+                (stage, error, retry_count, max_retries, delay_seconds, job_id, worker_id),
+            )
+            return cur.rowcount == 1
+
+    def get_production_controls(self) -> dict[str, Any]:
+        keys = (
+            "kill_switch",
+            "daily_video_cap",
+            "quota_limits",
+            "retry_policy",
+            "concurrency",
+        )
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "select key, value from public.app_settings where key = any(%s)",
+                (list(keys),),
+            ).fetchall()
+        return {str(row["key"]): row["value"] for row in rows}
+
+    def count_completed_videos_today(self) -> int:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                select count(*) as total
+                  from public.video_jobs
+                 where status = 'completed'
+                   and completed_at >= date_trunc('day', now())
+                """
+            ).fetchone()
+        return int(row["total"]) if row is not None else 0
+
     # -- Phase 4 media pipeline / library -------------------------------
     def claim_next_render_job(
         self, worker_id: str, lease_seconds: int, job_id: str | None = None

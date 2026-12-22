@@ -141,6 +141,22 @@ class JobStore(Protocol):
 
     def update_scene_timeline(self, job_id: str, slots: list[Mapping[str, Any]]) -> None: ...
 
+    def schedule_retry(
+        self,
+        job_id: str,
+        worker_id: str,
+        *,
+        stage: str,
+        error: str,
+        retry_count: int,
+        delay_seconds: int,
+        max_retries: int,
+    ) -> bool: ...
+
+    def get_production_controls(self) -> dict[str, Any]: ...
+
+    def count_completed_videos_today(self) -> int: ...
+
     def get_daily_usage(self, provider: str | None, usage_type: str) -> float: ...
 
     def record_provider_usage(

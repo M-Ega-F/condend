@@ -13,6 +13,7 @@ import {
 } from "./labels";
 import type {
   AnalysisRow,
+  AppSettingRow,
   ArticleRow,
   GeneratedVideoRow,
   IngestionRunRow,
@@ -22,6 +23,7 @@ import type {
   LogRow,
   MediaAssetRow,
   ProductionMode,
+  ProviderUsageRow,
   QcDetails,
   QcStatus,
   SceneRow,
@@ -39,11 +41,55 @@ export type OverviewData = {
     articles: number;
     openJobs: number;
     storedVideos: number;
+    completedToday: number;
+    waitingManual: number;
   };
+  dailyCap: number;
+  usageToday: UsageToday[];
   attention: { status: AttentionStatus; count: number; label: string }[];
   activeJobs: JobListItem[];
   recentLogs: LogRow[];
 };
+
+export type UsageToday = {
+  provider: string;
+  usageType: string;
+  units: number;
+  unitLabel: string;
+};
+
+export type UsagePeriods = { today: number; week: number; month: number };
+
+export type UsageGroup = {
+  provider: string;
+  usageType: string;
+  unitLabel: string;
+  periods: UsagePeriods;
+  estimatedCostUsd: number;
+};
+
+export type UsageData = {
+  groups: UsageGroup[];
+  killSwitch: boolean;
+  dailyCap: number;
+  completedToday: number;
+  quotaLimits: Record<string, Record<string, number>>;
+};
+
+export type LogFilters = { level: string; stage: string; provider: string };
+
+export const SETTING_KEYS = [
+  "language",
+  "tone",
+  "approval_required",
+  "ai",
+  "video",
+  "default_production_mode",
+  "retention_days",
+  "daily_video_cap",
+  "kill_switch",
+  "quota_limits",
+] as const;
 
 export type QueueCounts = Record<QueueFilter, number>;
 
@@ -51,6 +97,89 @@ const JOB_COLUMNS =
   "id, article_id, production_mode, status, current_stage, progress, priority, retry_count, max_retries, last_error, lease_owner, lease_expires_at, created_at, updated_at, completed_at, articles(title)";
 const LOG_COLUMNS = "id, job_id, stage, level, message, provider, created_at";
 const CLOSED_JOB_FILTER = "(completed,failed,cancelled)";
+const USAGE_COLUMNS =
+  "id, provider, usage_type, units, unit_label, estimated_cost_usd, job_id, recorded_at";
+
+function startOfToday(now = new Date()): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+function aggregateUsageGroups(rows: ProviderUsageRow[], now = new Date()): UsageGroup[] {
+  const dayStart = startOfToday(now);
+  const weekStart = new Date(dayStart);
+  weekStart.setDate(dayStart.getDate() - 6);
+  const monthStart = new Date(dayStart);
+  monthStart.setDate(dayStart.getDate() - 29);
+  const groups = new Map<string, UsageGroup>();
+  for (const row of rows) {
+    const units = Number(row.units);
+    if (!Number.isFinite(units)) {
+      continue;
+    }
+    const key = `${row.provider}|${row.usage_type}`;
+    const group: UsageGroup = groups.get(key) ?? {
+      provider: row.provider,
+      usageType: row.usage_type,
+      unitLabel: row.unit_label,
+      periods: { today: 0, week: 0, month: 0 },
+      estimatedCostUsd: 0,
+    };
+    const at = new Date(row.recorded_at).getTime();
+    if (at >= dayStart.getTime()) {
+      group.periods.today += units;
+    }
+    if (at >= weekStart.getTime()) {
+      group.periods.week += units;
+    }
+    if (at >= monthStart.getTime()) {
+      group.periods.month += units;
+    }
+    group.estimatedCostUsd += Number(row.estimated_cost_usd) || 0;
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort(
+    (left, right) =>
+      left.provider.localeCompare(right.provider) ||
+      left.usageType.localeCompare(right.usageType),
+  );
+}
+
+function usageToday(groups: UsageGroup[]): UsageToday[] {
+  return groups
+    .filter((group) => group.periods.today > 0)
+    .map((group) => ({
+      provider: group.provider,
+      usageType: group.usageType,
+      units: group.periods.today,
+      unitLabel: group.unitLabel,
+    }));
+}
+
+function asQuotaLimits(value: unknown): Record<string, Record<string, number>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  const result: Record<string, Record<string, number>> = {};
+  for (const [provider, limits] of Object.entries(value as Record<string, unknown>)) {
+    if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
+      continue;
+    }
+    const parsed: Record<string, number> = {};
+    for (const [key, raw] of Object.entries(limits as Record<string, unknown>)) {
+      const number = Number(raw);
+      if (Number.isFinite(number) && number >= 0) {
+        parsed[key] = number;
+      }
+    }
+    result[provider] = parsed;
+  }
+  return result;
+}
+
+function settingNumber(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 function toJobItem(raw: unknown): JobListItem {
   const row = raw as JobRow & { articles?: unknown };
@@ -73,40 +202,71 @@ function toJobItem(raw: unknown): JobListItem {
 }
 
 export async function getOverview(supabase: SupabaseClient): Promise<QueryResult<OverviewData>> {
-  const [sourcesRes, articlesRes, openJobsRes, videosRes, attentionRes, activeJobsRes, logsRes] =
-    await Promise.all([
-      supabase.from("rss_sources").select("id", { count: "exact" }).eq("enabled", true).limit(1),
-      supabase.from("articles").select("id", { count: "exact", head: true }),
-      supabase
-        .from("video_jobs")
-        .select("id", { count: "exact", head: true })
-        .not("status", "in", CLOSED_JOB_FILTER),
-      supabase
-        .from("generated_videos")
-        .select("id", { count: "exact", head: true })
-        .is("deleted_at", null),
-      supabase.from("video_jobs").select("status").in("status", [...ATTENTION_STATUSES]),
-      supabase
-        .from("video_jobs")
-        .select(JOB_COLUMNS)
-        .not("status", "in", CLOSED_JOB_FILTER)
-        .order("updated_at", { ascending: false })
-        .limit(5),
-      supabase
-        .from("workflow_logs")
-        .select(LOG_COLUMNS)
-        .order("created_at", { ascending: false })
-        .limit(6),
-    ]);
+  const todayStart = startOfToday();
+  const [
+    sourcesRes,
+    articlesRes,
+    openJobsRes,
+    videosRes,
+    completedTodayRes,
+    waitingManualRes,
+    attentionRes,
+    activeJobsRes,
+    logsRes,
+    capRes,
+    usageRes,
+  ] = await Promise.all([
+    supabase.from("rss_sources").select("id", { count: "exact" }).eq("enabled", true).limit(1),
+    supabase.from("articles").select("id", { count: "exact", head: true }),
+    supabase
+      .from("video_jobs")
+      .select("id", { count: "exact", head: true })
+      .not("status", "in", CLOSED_JOB_FILTER),
+    supabase
+      .from("generated_videos")
+      .select("id", { count: "exact", head: true })
+      .is("deleted_at", null),
+    supabase
+      .from("video_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "completed")
+      .gte("completed_at", todayStart.toISOString()),
+    supabase
+      .from("video_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "awaiting_manual_assets"),
+    supabase.from("video_jobs").select("status").in("status", [...ATTENTION_STATUSES]),
+    supabase
+      .from("video_jobs")
+      .select(JOB_COLUMNS)
+      .not("status", "in", CLOSED_JOB_FILTER)
+      .order("updated_at", { ascending: false })
+      .limit(5),
+    supabase
+      .from("workflow_logs")
+      .select(LOG_COLUMNS)
+      .order("created_at", { ascending: false })
+      .limit(6),
+    supabase.from("app_settings").select("value").eq("key", "daily_video_cap").maybeSingle(),
+    supabase
+      .from("provider_usage")
+      .select(USAGE_COLUMNS)
+      .gte("recorded_at", todayStart.toISOString())
+      .limit(2000),
+  ]);
 
   const firstError = [
     sourcesRes,
     articlesRes,
     openJobsRes,
     videosRes,
+    completedTodayRes,
+    waitingManualRes,
     attentionRes,
     activeJobsRes,
     logsRes,
+    capRes,
+    usageRes,
   ].find((result) => result.error)?.error;
   if (firstError) {
     return { ok: false, message: firstError.message };
@@ -122,6 +282,9 @@ export async function getOverview(supabase: SupabaseClient): Promise<QueryResult
     return count > 0 ? [{ status, count, label: ATTENTION_LABELS[status] }] : [];
   });
 
+  const capValue = (capRes.data as unknown as { value?: unknown } | null)?.value;
+  const groups = aggregateUsageGroups((usageRes.data ?? []) as unknown as ProviderUsageRow[]);
+
   return {
     ok: true,
     data: {
@@ -130,7 +293,11 @@ export async function getOverview(supabase: SupabaseClient): Promise<QueryResult
         articles: articlesRes.count ?? 0,
         openJobs: openJobsRes.count ?? 0,
         storedVideos: videosRes.count ?? 0,
+        completedToday: completedTodayRes.count ?? 0,
+        waitingManual: waitingManualRes.count ?? 0,
       },
+      dailyCap: settingNumber(capValue, 10),
+      usageToday: usageToday(groups),
       attention,
       activeJobs: ((activeJobsRes.data ?? []) as unknown[]).map(toJobItem),
       recentLogs: (logsRes.data ?? []) as unknown as LogRow[],
@@ -189,12 +356,40 @@ export async function getJobs(
   };
 }
 
-export async function getLogs(supabase: SupabaseClient): Promise<QueryResult<LogRow[]>> {
-  const { data, error } = await supabase
+export function parseLogFilters(
+  params: Record<string, string | string[] | undefined>,
+): LogFilters {
+  const pick = (key: string): string => {
+    const value = params[key];
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const level = pick("level");
+  return {
+    level: ["debug", "info", "warning", "error"].includes(level) ? level : "",
+    stage: pick("stage").slice(0, 60),
+    provider: pick("provider").slice(0, 60),
+  };
+}
+
+export async function getLogs(
+  supabase: SupabaseClient,
+  filters: LogFilters = { level: "", stage: "", provider: "" },
+): Promise<QueryResult<LogRow[]>> {
+  let query = supabase
     .from("workflow_logs")
     .select(LOG_COLUMNS)
     .order("created_at", { ascending: false })
     .limit(50);
+  if (filters.level) {
+    query = query.eq("level", filters.level);
+  }
+  if (filters.stage) {
+    query = query.ilike("stage", `%${filters.stage}%`);
+  }
+  if (filters.provider) {
+    query = query.ilike("provider", `%${filters.provider}%`);
+  }
+  const { data, error } = await query;
 
   if (error) {
     return { ok: false, message: error.message };
@@ -645,5 +840,86 @@ export async function getVideoDetail(
   return {
     ok: true,
     data: data ? toVideoLibraryItem(data) : null,
+  };
+}
+
+export async function getFailedJobs(
+  supabase: SupabaseClient,
+): Promise<QueryResult<JobListItem[]>> {
+  const { data, error } = await supabase
+    .from("video_jobs")
+    .select(JOB_COLUMNS)
+    .eq("status", "failed")
+    .order("updated_at", { ascending: false })
+    .limit(50);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  return { ok: true, data: ((data ?? []) as unknown[]).map(toJobItem) };
+}
+
+export async function getSettings(
+  supabase: SupabaseClient,
+): Promise<QueryResult<Record<string, unknown>>> {
+  const { data, error } = await supabase
+    .from("app_settings")
+    .select("key, value")
+    .in("key", [...SETTING_KEYS]);
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  const values: Record<string, unknown> = {};
+  for (const row of (data ?? []) as unknown as AppSettingRow[]) {
+    values[row.key] = row.value;
+  }
+  return { ok: true, data: values };
+}
+
+export async function getUsageData(
+  supabase: SupabaseClient,
+): Promise<QueryResult<UsageData>> {
+  const now = new Date();
+  const monthStart = startOfToday(now);
+  monthStart.setDate(monthStart.getDate() - 29);
+  const [usageRes, settingsRes, completedRes] = await Promise.all([
+    supabase
+      .from("provider_usage")
+      .select(USAGE_COLUMNS)
+      .gte("recorded_at", monthStart.toISOString())
+      .order("recorded_at", { ascending: false })
+      .limit(5000),
+    supabase
+      .from("app_settings")
+      .select("key, value")
+      .in("key", ["kill_switch", "daily_video_cap", "quota_limits"]),
+    supabase
+      .from("video_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "completed")
+      .gte("completed_at", startOfToday(now).toISOString()),
+  ]);
+
+  const error = usageRes.error ?? settingsRes.error ?? completedRes.error;
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+
+  const settings = new Map(
+    ((settingsRes.data ?? []) as unknown as AppSettingRow[]).map((row) => [row.key, row.value]),
+  );
+  return {
+    ok: true,
+    data: {
+      groups: aggregateUsageGroups(
+        (usageRes.data ?? []) as unknown as ProviderUsageRow[],
+        now,
+      ),
+      killSwitch: Boolean(settings.get("kill_switch")),
+      dailyCap: settingNumber(settings.get("daily_video_cap"), 10),
+      completedToday: completedRes.count ?? 0,
+      quotaLimits: asQuotaLimits(settings.get("quota_limits")),
+    },
   };
 }

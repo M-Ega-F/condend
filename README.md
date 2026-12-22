@@ -2,7 +2,7 @@
 
 Otomasi RSS ke video vertikal 9:16 yang berjalan sepenuhnya di cloud dengan layanan free tier. Artikel dari feed RSS diolah menjadi analisis, script, storyboard, gambar AI, suara, subtitle, lalu dirender menjadi MP4 1080x1920 di worker Python.
 
-Status saat ini: **Fase 1 (Foundation), Fase 2 (RSS & Article Infrastructure), Fase 3 (AI Content Engine), dan Fase 4 (Full Auto Media Pipeline) selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, polling RSS nyata, impor historis, pipeline AI dengan generator tiruan, pipeline media + render MP4 nyata dengan provider tiruan, dashboard, library video). Provisioning cloud belum dijalankan penuh karena menunggu kredensial milik Anda; ikuti urutan di bawah.
+Status saat ini: **Fase 1 sampai Fase 6 selesai di tingkat kode**. Verifikasi lokal sudah dilakukan (migrasi, antrean lease, polling RSS nyata, impor historis, pipeline AI dengan generator tiruan, pipeline media + render MP4 nyata dengan provider tiruan, mode semi auto dengan klip manual, retry/backoff, kuota, kill switch, dashboard lengkap, library video). Provisioning cloud belum dijalankan penuh karena menunggu kredensial milik Anda; ikuti urutan di bawah.
 
 - `PRD.md`: sumber kebenaran produk (v2.0)
 - `DESIGN.md`: arah visual dashboard "Meja redaksi terang"
@@ -16,7 +16,7 @@ Status saat ini: **Fase 1 (Foundation), Fase 2 (RSS & Article Infrastructure), F
 | Database, Auth, antrean | Supabase Cloud (Postgres + RLS + RPC) | Schema lengkap, lease antrean lewat `claim_video_job`/`claim_render_job`/`renew_video_job_lease`/`claim_ingestion_run`, login admin |
 | Worker | Northflank Sandbox (Python 3.12) | Service `condend-worker serve` (always-on: konten AI + media prep + sweep retensi + permintaan manual), job `rss-poll` (cron harian 06:00 WIB), job `render` (one-off, 1 vCPU/2 GB) |
 | Media | Cloudflare R2 | Video final, gambar scene, audio, subtitle, thumbnail |
-| Dashboard | Vercel Hobby (Next.js 16) | Ringkasan, Sumber, Artikel, Antrean, Video (library), Aktivitas |
+| Dashboard | Vercel Hobby (Next.js 16) | Ringkasan, Sumber, Artikel, Antrean, Gagal, Video (library), Aktivitas, Pengaturan, Biaya dan kuota |
 | AI teks | Google Gemini free tier | Analisis artikel, eligibility, script, storyboard (Fase 3) |
 | Gambar AI | Cloudflare Workers AI FLUX schnell, fallback Pollinations | Visual scene (Fase 4) |
 | Suara | Edge TTS, fallback Piper/Kokoro | Narasi (Fase 4) |
@@ -85,7 +85,7 @@ pnpm worker:test
 2. Terapkan migrasi, pilih salah satu:
    - CLI: `pnpm exec supabase login` (atau set `SUPABASE_ACCESS_TOKEN`), lalu `pnpm exec supabase link --project-ref <ref>` dan `pnpm exec supabase db push`.
    - SQL Editor: jalankan `supabase/migrations/20261221090001_init_schema.sql` sampai `20261222090003_phase4_media_pipeline.sql` berurutan.
-   Migrasi idempoten dan aman diulang. Seed `0004` memakai `on conflict do nothing`, jadi daftar admin tidak tertimpa saat push ulang. Migrasi Fase 2 menambahkan tabel `ingestion_runs`, kolom ingest pada `rss_sources`/`articles`, fungsi `claim_ingestion_run`, seed sumber CNBC Indonesia, dan setting `daily_article_cap` (5). Migrasi Fase 3 menambahkan status job `approved`, kolom model/prompt pada `video_scripts`, `rejection_reason`, `asset_requirements`, dan setting `eligibility_min_score` (60). Migrasi Fase 4 menambahkan kolom media (`video_scenes.start_seconds`/`generation_error`, `media_assets.metadata`, `generated_videos.subtitle_key`), fungsi `claim_render_job` (menghormati `concurrency.render`), `claim_video_job` yang mencakup tahap media, dan seed setting `tts`/`subtitle`/`branding`/`music`/`motion`/`image_style`.
+   Migrasi idempoten dan aman diulang. Seed `0004` memakai `on conflict do nothing`, jadi daftar admin tidak tertimpa saat push ulang. Migrasi Fase 2 menambahkan tabel `ingestion_runs`, kolom ingest pada `rss_sources`/`articles`, fungsi `claim_ingestion_run`, seed sumber CNBC Indonesia, dan setting `daily_article_cap` (5). Migrasi Fase 3 menambahkan status job `approved`, kolom model/prompt pada `video_scripts`, `rejection_reason`, `asset_requirements`, dan setting `eligibility_min_score` (60). Migrasi Fase 4 menambahkan kolom media (`video_scenes.start_seconds`/`generation_error`, `media_assets.metadata`, `generated_videos.subtitle_key`), fungsi `claim_render_job` (menghormati `concurrency.render`), `claim_video_job` yang mencakup tahap media, dan seed setting `tts`/`subtitle`/`branding`/`music`/`motion`/`image_style`. Migrasi Fase 5 menambahkan klaim job `manual_assets_ready`/`assembling`, RPC `finalize_manual_assets`, status scene manual, dan setting `manual_clips`. Migrasi Fase 6 menambahkan `video_jobs.next_attempt_at` untuk backoff, index unik job aktif per artikel+mode, RPC `retry_video_job`/`cancel_video_job`, index pemakaian provider, dan setting `retry_policy`.
 3. Catat dari Project Settings → API:
    - Project URL dan anon/publishable key untuk dashboard.
    - Service role key hanya untuk worker.
@@ -208,16 +208,35 @@ Detail perintah worker dan integration test ada di `worker/README.md`.
 
 QC nyata terhadap provider cloud (Workers AI, Edge TTS jaringan, R2) menunggu kredensial; jalur kode dan komposisi ffmpeg sudah diuji dengan ffmpeg nyata.
 
+## Verifikasi kriteria penerimaan Fase 5
+
+| Kriteria PRD | Cara verifikasi | Status |
+|---|---|---|
+| User dapat mengunggah klip per scene dan melihat status validasi | Halaman `/antrean/<id>`: prompt pack, upload per scene, status `pending`/`uploaded`/`validated`/`rejected` | Terverifikasi lokal lewat unit test dan build dashboard; klik-through browser belum dilakukan di sesi ini |
+| Job berhenti dan melanjutkan tanpa kehilangan state | `awaiting_manual_assets` -> `manual_assets_ready` -> `assembling`; status dan tahap tersimpan di database | Terverifikasi lewat unit test worker |
+| Klip invalid ditolak dengan error actionable | Validator ffprobe menandai scene `rejected` dengan pesan spesifik, job kembali menunggu klip | Terverifikasi lewat unit test |
+| Video final semi-auto lolos QC | Assembly TTS/subtitle/musik lalu render klip manual | Terverifikasi lokal end-to-end: MP4 nyata dengan QC passed |
+
+## Verifikasi kriteria penerimaan Fase 6
+
+| Kriteria PRD | Cara verifikasi | Status |
+|---|---|---|
+| Job gagal teridentifikasi dan dapat diretur | Status `retry_scheduled`/`failed`, halaman `/gagal`, RPC `retry_video_job` yang melanjutkan dari tahap tersimpan | Terverifikasi lewat unit test worker dan build dashboard |
+| Job selesai tidak terduplikasi | Index unik job aktif per artikel+mode; `generated_videos.job_id` unik | Terverifikasi secara skema |
+| Pemakaian kuota tercatat dan kill switch berfungsi | `provider_usage` untuk Gemini/gambar/TTS/musik/render; `production_pause_reason`; toggle kill switch di `/biaya` | Terverifikasi lewat unit test |
+| Interupsi worker tidak menghilangkan state | Lease + heartbeat, `next_attempt_at` untuk backoff, resume dari `current_stage` | Terverifikasi lewat unit test |
+| Dashboard menampilkan kondisi pipeline sebenarnya | Ringkasan dengan produksi harian dan pemakaian, `/gagal`, `/pengaturan`, `/biaya`, filter `/aktivitas` | Terverifikasi typecheck, lint, dan build Next.js |
+
 ## Keamanan
 
 - `SUPABASE_SERVICE_ROLE_KEY`, kredensial R2 (worker), dan `CF_API_TOKEN` hanya di secret worker/Northflank. Jangan pernah menaruhnya di `NEXT_PUBLIC_*`, repo, atau pesan.
-- Dashboard memakai anon/publishable key + RLS. Route `/api/videos/[id]/[kind]` memeriksa sesi admin (`requireAdminApi` + `is_admin()`) sebelum menyajikan file; kredensial R2 di Vercel hanya dipakai server-side untuk presigned URL GET berumur pendek, tidak pernah dikirim ke browser.
+- Dashboard memakai anon/publishable key + RLS. Route `/api/videos/[id]/[kind]` memeriksa sesi admin (`requireAdminApi` + `is_admin()`) sebelum menyajikan file; kredensial R2 di Vercel hanya dipakai server-side untuk presigned URL berumur pendek (GET video, PUT/DELETE unggahan klip manual, DELETE pembersihan file), tidak pernah dikirim ke browser.
 - Akses dashboard ditentukan oleh `public.is_admin()` (email di `app_settings.admin_emails`) dan RLS di semua tabel.
 - `R2_ALLOWED_ORIGINS` harus origin eksplisit; wildcard ditolak oleh konfigurasi worker.
 - `.env`, `.env.local`, `.venv`, `.next`, `supabase/.temp`, dan `supabase/.branches` sudah diabaikan Git.
 
 ## Cakupan
 
-Sudah ada: monorepo, migrasi schema + RPC antrean video/ingestion/render + RLS, dashboard admin (login, Ringkasan, Sumber, Artikel, Antrean dengan filter dan detail review, Video library dengan filter dan detail pemutar/QC/unduhan, Aktivitas, tema terang/gelap), worker (loop klaim job, heartbeat lease, health endpoint, CLI `rss-poll`/`enqueue`/`render`/`retention-cleanup`/`r2-setup`), polling RSS dengan batas 5 artikel per hari WIB, impor historis dari sitemap, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, mesin konten AI Gemini (analisis, eligibility, script berversi, storyboard tervalidasi, prompt pack), pipeline media Fase 4 (gambar AI + fallback, motion graphics, Edge TTS + fallback, subtitle SRT/ASS, musik + ducking, render ffmpeg, QC ffprobe, unggah R2, retensi), CI, dan workflow deploy worker.
+Sudah ada: monorepo, migrasi schema + RPC antrean video/ingestion/render/retry + RLS, dashboard admin (login, Ringkasan, Sumber, Artikel, Antrean dengan filter, aksi retry/cancel, dan detail review, Gagal, Video library dengan filter dan detail pemutar/QC/unduhan/hapus file, Aktivitas dengan filter, Pengaturan AI dan video, Biaya dan kuota dengan kill switch, tema terang/gelap), worker (loop klaim job, heartbeat lease, retry dengan exponential backoff, health endpoint, CLI `rss-poll`/`enqueue`/`render`/`retention-cleanup`/`r2-setup`), polling RSS dengan batas 5 artikel per hari WIB, impor historis dari sitemap, dedupe + flag near-duplicate, ekstraksi trafilatura dengan adapter fallback, mesin konten AI Gemini (analisis, eligibility, script berversi, storyboard tervalidasi, prompt pack), pipeline media (gambar AI + fallback, motion graphics, Edge TTS + fallback, subtitle SRT/ASS, musik + ducking, render ffmpeg, QC ffprobe, unggah R2, retensi), mode semi auto (prompt pack, unggah klip per scene, validasi ffprobe, assembly, render), kuota dan kill switch, CI, dan workflow deploy worker.
 
-Belum dibangun (Fase 5 sampai 6, lihat `PRD.md`): unggah klip Semi Auto, kuota, dan halaman pengaturan.
+Yang masih menunggu: provisioning cloud penuh (kredensial Gemini, Cloudflare/R2, Northflank, Supabase) dan push migrasi Fase 3 sampai 6 ke Supabase Cloud. Lihat `PRD.md` untuk spesifikasi lengkap.

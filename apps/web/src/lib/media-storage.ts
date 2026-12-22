@@ -1,5 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
+import { unlink } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -279,4 +280,35 @@ export function localFileResponse(
     headers["Content-Range"] = `bytes ${start}-${end}/${total}`;
   }
   return new Response(body, { status: range ? 206 : 200, headers });
+}
+
+export async function deleteMediaObject(rawKey: string): Promise<void> {
+  const key = normalizeStorageKey(rawKey);
+  if (!key) {
+    throw new Error(`Kunci media tidak valid: ${rawKey}`);
+  }
+  const r2 = getR2Config();
+  if (r2) {
+    const url = presignR2DeleteUrl(r2, key, { expiresInSeconds: 300 });
+    const response = await fetch(url, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`Gagal menghapus objek R2 (${response.status}).`);
+    }
+    return;
+  }
+  const rootDir = getLocalMediaDir();
+  if (!rootDir) {
+    throw new Error("Penyimpanan media belum dikonfigurasi (R2 atau LOCAL_MEDIA_DIR).");
+  }
+  const filePath = resolveLocalMediaPath(rootDir, key);
+  if (!filePath) {
+    throw new Error("Kunci media berada di luar folder penyimpanan lokal.");
+  }
+  try {
+    await unlink(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
 }

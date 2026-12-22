@@ -54,6 +54,12 @@ export function formatCount(value: number): string {
   return countFormatter.format(value);
 }
 
+const unitFormatter = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 });
+
+export function formatUnits(value: number): string {
+  return unitFormatter.format(value);
+}
+
 export function shortId(value: string): string {
   return value.slice(0, 8);
 }

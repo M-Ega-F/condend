@@ -5,7 +5,7 @@ import { JobList } from "@/components/job-list";
 import { LogList } from "@/components/log-list";
 import { EmptyBlock, ErrorState, SectionHeader } from "@/components/page-states";
 import { requireAdmin } from "@/lib/auth";
-import { formatCount } from "@/lib/format";
+import { formatCount, formatUnits } from "@/lib/format";
 import { getOverview } from "@/lib/queries";
 
 export const metadata: Metadata = { title: "Ringkasan" };
@@ -75,7 +75,7 @@ export default async function OverviewPage() {
     );
   }
 
-  const { counts, attention, activeJobs, recentLogs } = result.data;
+  const { counts, attention, activeJobs, recentLogs, dailyCap, usageToday } = result.data;
   const { headline, lead } = buildHeadline(counts, attention);
   const attentionTotal = attention.reduce((total, item) => total + item.count, 0);
 
@@ -151,6 +151,26 @@ export default async function OverviewPage() {
             </div>
           ))}
         </dl>
+        <div className="border-t border-rule py-3 text-sm text-muted">
+          <p>
+            Produksi hari ini <span className="tabular-nums text-ink">{counts.completedToday}</span>{" "}
+            dari batas <span className="tabular-nums text-ink">{dailyCap || "tanpa batas"}</span>.
+            Menunggu klip manual:{" "}
+            <span className="tabular-nums text-ink">{counts.waitingManual}</span>.
+          </p>
+          {usageToday.length > 0 ? (
+            <p className="mt-1">
+              Pemakaian hari ini:{" "}
+              {usageToday
+                .map(
+                  (usage) =>
+                    `${usage.provider}/${usage.usageType} ${formatUnits(usage.units)} ${usage.unitLabel}`,
+                )
+                .join(", ")}
+              .
+            </p>
+          ) : null}
+        </div>
       </section>
 
       <div className="mt-12 grid gap-12 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:gap-14">
@@ -205,11 +225,12 @@ export default async function OverviewPage() {
           Cakupan fase
         </h2>
         <p className="mt-2 max-w-3xl">
-          Yang sudah aktif: login admin, antrean job dengan lease, log aktivitas, pengambilan RSS
-          dengan batas harian, impor historis, mesin konten AI (analisis, script, storyboard,
-          review), serta pipeline media otomatis (gambar AI dan motion graphic, Edge TTS, subtitle,
-          musik latar, render ffmpeg, QC, upload R2, library video, dan retensi). Klip manual (Fase
-          5) serta kuota dan halaman lanjutan (Fase 6) belum dibangun.
+          Yang sudah aktif: login admin, antrean job dengan lease, retry otomatis dengan backoff,
+          log aktivitas, pengambilan RSS dengan batas harian, impor historis, mesin konten AI
+          (analisis, script, storyboard, review), pipeline media otomatis (gambar AI dan motion
+          graphic, Edge TTS, subtitle, musik latar, render ffmpeg, QC, upload R2, library video,
+          dan retensi), mode semi auto dengan unggahan klip manual, serta pemantauan kuota, batas
+          harian, dan kill switch.
         </p>
       </section>
     </>

@@ -1,12 +1,22 @@
 import Link from "next/link";
 
+import {
+  cancelJobAction,
+  retryJobAction,
+} from "@/app/(dashboard)/actions";
 import { formatDateTime, shortId } from "@/lib/format";
 import { PRODUCTION_MODE_LABEL } from "@/lib/labels";
 import type { JobListItem } from "@/lib/queries";
+import type { JobStatus } from "@/lib/types";
 import { ProgressBar } from "./progress-bar";
 import { JobStatusTag } from "./tags";
 
-export function JobList({ jobs }: { jobs: JobListItem[] }) {
+const RETRYABLE_STATUSES: readonly JobStatus[] = ["failed", "cancelled", "retry_scheduled"];
+const FINISHED_STATUSES: readonly JobStatus[] = ["completed", "failed", "cancelled"];
+const ACTION_BUTTON_CLASS =
+  "motion-safe-color inline-flex min-h-11 items-center rounded-[3px] border border-rule-strong bg-surface px-4 py-2 text-sm font-medium text-ink hover:border-ink active:border-accent active:text-accent";
+
+export function JobList({ jobs, actions = false }: { jobs: JobListItem[]; actions?: boolean }) {
   return (
     <ul className="divide-y divide-rule">
       {jobs.map((job) => {
@@ -62,6 +72,27 @@ export function JobList({ jobs }: { jobs: JobListItem[] }) {
               <p className="break-words border-l-2 border-accent pl-3 text-sm text-accent sm:col-span-2">
                 <span className="font-medium">Galat terakhir:</span> {job.last_error}
               </p>
+            ) : null}
+
+            {actions ? (
+              <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                {RETRYABLE_STATUSES.includes(job.status) ? (
+                  <form action={retryJobAction}>
+                    <input type="hidden" name="job_id" value={job.id} />
+                    <button type="submit" className={ACTION_BUTTON_CLASS}>
+                      Retur job
+                    </button>
+                  </form>
+                ) : null}
+                {!FINISHED_STATUSES.includes(job.status) ? (
+                  <form action={cancelJobAction}>
+                    <input type="hidden" name="job_id" value={job.id} />
+                    <button type="submit" className={ACTION_BUTTON_CLASS}>
+                      Batalkan job
+                    </button>
+                  </form>
+                ) : null}
+              </div>
             ) : null}
           </li>
         );

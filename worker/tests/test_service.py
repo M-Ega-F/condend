@@ -68,3 +68,26 @@ def test_request_stop_ends_loop_cleanly() -> None:
     assert service.run() == 0
     assert time.monotonic() - started < 1.0
     assert store.claim_calls == 0
+
+def test_kill_switch_pauses_claiming() -> None:
+    store = FakeStore()
+    store.production_controls["kill_switch"] = True
+    assert store.article is not None
+    store.jobs = [make_job(store.article["id"])]
+    service = WorkerService(make_settings(), store, start_health_server=False)
+
+    assert service.run(once=True) == 0
+    assert store.claim_calls == 0
+    assert len(store.jobs) == 1
+
+
+def test_daily_video_cap_pauses_claiming() -> None:
+    store = FakeStore()
+    store.completed_today = 10
+    assert store.article is not None
+    store.jobs = [make_job(store.article["id"])]
+    service = WorkerService(make_settings(), store, start_health_server=False)
+
+    assert service.run(once=True) == 0
+    assert store.claim_calls == 0
+    assert len(store.jobs) == 1

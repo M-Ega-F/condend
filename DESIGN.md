@@ -73,7 +73,7 @@ Rasio dihitung dengan `contrast-check.py` dari skill antislop-human (rumus lumin
 
 ## Tata Letak dan Komponen
 
-- **Kepala surat, bukan sidebar.** Navigasi duduk di bawah garis ganda masthead. Tiga tautan nyata di Fase 1: Ringkasan, Antrean, Aktivitas. Di ponsel ketiganya tetap satu baris yang bisa disentuh (tinggi minimal 44px), jadi tidak perlu menu lipat.
+- **Kepala surat, bukan sidebar.** Navigasi duduk di bawah garis ganda masthead. Setiap tautan menuju halaman nyata: Ringkasan, Sumber, Artikel, Antrean, Gagal, Video, Aktivitas, Pengaturan, Biaya. Di ponsel tautan membungkus ke beberapa baris dengan tinggi sentuh minimal 44px, jadi tidak perlu menu lipat.
 - **Lead halaman sebagai focal point.** H1 Ringkasan adalah kalimat status nyata dari data (misalnya "3 job menunggu tindakan."), bukan judul generik. Satu layar, satu hal yang paling menonjol.
 - **Blok "Perlu perhatian"** di sebelah lead: daftar angka job gagal, menunggu review, menunggu klip manual, dan dijadwalkan ulang. Diisi dari hitungan nyata, bukan angka contoh.
 - **Pita angka** (empat hitungan nyata) memakai garis atas-bawah tinta dan serif besar, bukan empat kartu statistik dengan bayangan.
@@ -114,6 +114,6 @@ Rasio dihitung dengan `contrast-check.py` dari skill antislop-human (rumus lumin
 - **H1 berupa kalimat status:** focal point langsung menjawab pertanyaan operator "ada apa hari ini?".
 - **Pita angka menggantikan kartu statistik:** angka nyata lebih mudah dibandingkan dalam satu baris tipografis.
 - **Tanpa bayangan, tanpa pil:** hierarki dibangun lewat garis, ukuran, dan bobot, bukan dekorasi.
-- **Hanya tiga halaman nyata di navigasi:** setiap tautan punya tujuan dan data nyata; halaman fase berikutnya belum dipasang sampai dibangun.
+- **Setiap tautan navigasi punya tujuan nyata:** tidak ada tautan ke halaman yang belum dibangun, sehingga navigasi jujur terhadap isi aplikasi.
 - **Toggle tema teks tanpa ikon:** tidak menambah pustaka ikon dan langsung menyebut aksinya.
 - **Mode terang default, gelap opsional:** meja redaksi terang adalah arah yang dipilih; mode malam melayani operator yang bekerja di malam hari.

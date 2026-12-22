@@ -144,14 +144,17 @@ def test_render_processor_fails_cleanly_when_assets_missing(tmp_path: Path) -> N
 
     assert processor.process(make_job_dict(job_id, article_id)) is False
 
-    assert store.failed_jobs
-    stage, error = store.failed_jobs[-1]
-    assert stage == "rendering"
-    assert "Aset media belum lengkap" in error
-    assert "dapat di-regenerate" in error
+    assert store.failed_jobs == []
+    assert store.scheduled_retries
+    retry = store.scheduled_retries[-1]
+    assert retry["stage"] == "rendering"
+    assert "Aset media belum lengkap" in retry["error"]
+    assert "dapat di-regenerate" in retry["error"]
+    assert retry["retry_count"] == 1
+    assert retry["delay_seconds"] == 60
     assert store.generated_videos == []
     assert store.logs[-1]["stage"] == "rendering"
-    assert store.logs[-1]["level"] == "error"
+    assert store.logs[-1]["level"] == "warning"
 
 
 @requires_ffmpeg

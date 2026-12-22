@@ -14,6 +14,7 @@ from condend_worker.health import HealthServer
 from condend_worker.ingest.runner import run_queued
 from condend_worker.ingest.store import PostgresIngestionStore
 from condend_worker.pipeline.retention import run_retention_cleanup
+from condend_worker.reliability import production_pause_reason
 from condend_worker.runner import JobRunner
 from condend_worker.storage import build_storage
 from condend_worker.store import PostgresJobStore, create_pool
@@ -69,6 +70,7 @@ class WorkerService:
             self._health.start()
             logger.info("health server listening", extra={"port": self._health.port})
         processed = 0
+        pause_reason: str | None = None
         try:
             while not self._stop.is_set():
                 if self._maintenance_handler is not None:
@@ -76,6 +78,17 @@ class WorkerService:
                         self._maintenance_handler()
                     except Exception:
                         logger.exception("maintenance handler failed; continuing")
+                reason = production_pause_reason(self._store)
+                if reason is not None:
+                    if reason != pause_reason:
+                        logger.warning("production paused", extra={"reason": reason})
+                        pause_reason = reason
+                    if once:
+                        logger.info("production paused", extra={"reason": reason})
+                        return 0
+                    self._stop.wait(self._settings.worker_poll_interval_seconds)
+                    continue
+                pause_reason = None
                 try:
                     job = self._store.claim_next_job(
                         self._settings.worker_id, self._settings.worker_lease_seconds
@@ -109,7 +122,7 @@ class WorkerService:
                     if self._runner.process(job):
                         processed += 1
                 except Exception:
-                    # Retry, backoff, and status transitions land in Phase 6.
+                    # JobRunner already records the failure and backoff; keep the loop alive.
                     logger.exception("job processing failed", extra={"job_id": job_id})
                     if once:
                         return 1

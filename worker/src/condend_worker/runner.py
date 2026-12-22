@@ -5,7 +5,7 @@ import threading
 from collections.abc import Mapping
 from typing import Any
 
-from condend_worker.ai.gemini import StructuredGenerator, build_generator
+from condend_worker.ai.gemini import GeminiError, StructuredGenerator, build_generator
 from condend_worker.config import Settings
 from condend_worker.db import JobStore
 from condend_worker.ops.northflank import trigger_render_job
@@ -19,13 +19,18 @@ from condend_worker.pipeline.manual_assets import ManualAssembly, ManualAssembly
 from condend_worker.pipeline.media import (
     MediaPipeline,
     MediaPipelineError,
+    ProductionPausedError,
     StageLeaseLostError,
 )
+from condend_worker.reliability import schedule_or_fail
 
 logger = logging.getLogger(__name__)
 
 MEDIA_JOB_STATUSES = {"approved", "asset_generating", "audio_generating"}
 MANUAL_JOB_STATUSES = {"manual_assets_ready", "assembling"}
+MEDIA_STAGES = {"approved", "asset_generating", "audio_generating"}
+MANUAL_STAGES = {"manual_assets_ready", "assembling", "awaiting_manual_assets"}
+RENDER_STAGES = {"rendering", "quality_check"}
 
 
 class PipelineError(Exception):
@@ -173,43 +178,19 @@ class JobRunner:
                 "media pipeline failed",
                 extra={"job_id": job_id, "article_id": article_id, "stage": exc.stage},
             )
-            self._store.fail_job(job_id, self._worker_id, stage=exc.stage, error=str(exc))
-            self._store.log_event(
-                job_id=job_id,
-                article_id=article_id,
-                stage=exc.stage,
-                level="error",
-                message="Pipeline media gagal",
-                details={
-                    "worker_id": self._worker_id,
-                    "error": str(exc),
-                },
+            return self._handle_failure(
+                job,
+                article_id,
+                exc.stage,
+                exc,
+                pause=isinstance(exc, ProductionPausedError),
             )
-            return False
         except Exception as exc:
             logger.exception(
                 "media pipeline crashed",
                 extra={"job_id": job_id, "article_id": article_id},
             )
-            self._store.fail_job(
-                job_id,
-                self._worker_id,
-                stage="asset_generating",
-                error=f"{type(exc).__name__}: {exc}",
-            )
-            self._store.log_event(
-                job_id=job_id,
-                article_id=article_id,
-                stage="asset_generating",
-                level="error",
-                message="Pipeline media gagal",
-                details={
-                    "worker_id": self._worker_id,
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                },
-            )
-            return False
+            return self._handle_failure(job, article_id, "asset_generating", exc)
 
         return self._handoff_to_render(
             job_id=job_id,
@@ -225,12 +206,12 @@ class JobRunner:
         article_id: str,
         asset_summary: Mapping[str, Any] | None,
         audio_summary: Mapping[str, Any] | None,
+        stage: str = "rendering",
     ) -> bool:
-        stage = "rendering"
         if not self._set_stage(
             job_id,
             article_id,
-            status="rendering",
+            status=stage,
             stage=stage,
             progress=88,
             release_lease=True,
@@ -241,7 +222,11 @@ class JobRunner:
             article_id=article_id,
             stage=stage,
             level="info",
-            message="Media siap; job diserahkan ke render job",
+            message=(
+                "Job dikembalikan ke render job"
+                if stage in RENDER_STAGES
+                else "Media siap; job diserahkan ke render job"
+            ),
             details={
                 "assets": dict(asset_summary or {}),
                 "audio": dict(audio_summary or {}),
@@ -292,36 +277,13 @@ class JobRunner:
                 "manual assembly failed",
                 extra={"job_id": job_id, "article_id": article_id, "stage": exc.stage},
             )
-            self._store.fail_job(job_id, self._worker_id, stage=exc.stage, error=str(exc))
-            self._store.log_event(
-                job_id=job_id,
-                article_id=article_id,
-                stage=exc.stage,
-                level="error",
-                message="Perakitan klip manual gagal",
-                details={"worker_id": self._worker_id, "error": str(exc)},
-            )
-            return False
+            return self._handle_failure(job, article_id, exc.stage, exc)
         except Exception as exc:
             logger.exception(
                 "manual assembly crashed",
                 extra={"job_id": job_id, "article_id": article_id},
             )
-            self._store.fail_job(
-                job_id,
-                self._worker_id,
-                stage="assembling",
-                error=f"{type(exc).__name__}: {exc}",
-            )
-            self._store.log_event(
-                job_id=job_id,
-                article_id=article_id,
-                stage="assembling",
-                level="error",
-                message="Perakitan klip manual gagal",
-                details={"worker_id": self._worker_id, "error": str(exc)},
-            )
-            return False
+            return self._handle_failure(job, article_id, "assembling", exc)
 
         if summary is None:
             # Validation failed; the job is back in awaiting_manual_assets.
@@ -363,6 +325,57 @@ class JobRunner:
         )
         return False
 
+    def _handle_failure(
+        self,
+        job: Mapping[str, Any],
+        article_id: str,
+        stage: str,
+        exc: BaseException,
+        *,
+        pause: bool = False,
+    ) -> bool:
+        job_id = str(job["id"])
+        permanent = isinstance(exc, PipelineError) or (
+            isinstance(exc, GeminiError) and "not configured" in str(exc).lower()
+        )
+        outcome = schedule_or_fail(
+            self._store,
+            job,
+            self._worker_id,
+            stage=stage,
+            error=f"{type(exc).__name__}: {exc}",
+            permanent=permanent,
+            pause=pause,
+        )
+        if outcome == "retry":
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage=stage,
+                level="warning",
+                message="Job gagal sementara; dijadwalkan ulang dengan backoff",
+                details={
+                    "worker_id": self._worker_id,
+                    "error": str(exc),
+                    "paused": pause,
+                },
+            )
+            return True
+        if outcome == "failed":
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage=stage,
+                level="error",
+                message="Job gagal dan tidak dijadwalkan ulang",
+                details={
+                    "worker_id": self._worker_id,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+        return False
+
     def process(self, job: Mapping[str, Any]) -> bool:
         job_id = str(job["id"])
         raw_article_id = job.get("article_id")
@@ -372,10 +385,13 @@ class JobRunner:
         article_id = str(raw_article_id)
         production_mode = str(job.get("production_mode") or "auto")
         initial_status = str(job.get("status") or "queued")
-        if initial_status in MEDIA_JOB_STATUSES:
+        resume_stage = str(job.get("current_stage") or initial_status)
+        if initial_status in MEDIA_JOB_STATUSES or resume_stage in MEDIA_STAGES:
             stage = "asset_generating"
-        elif initial_status in MANUAL_JOB_STATUSES:
+        elif initial_status in MANUAL_JOB_STATUSES or resume_stage in MANUAL_STAGES:
             stage = "assembling"
+        elif resume_stage in RENDER_STAGES:
+            stage = resume_stage
         else:
             stage = "analyzing"
         lease = LeaseKeeper(
@@ -390,10 +406,36 @@ class JobRunner:
             article = self._store.get_article(article_id)
             if article is None:
                 raise PipelineError(f"article {article_id} not found")
-            if initial_status in MEDIA_JOB_STATUSES:
+            if resume_stage in RENDER_STAGES:
+                return self._handoff_to_render(
+                    job_id=job_id,
+                    article_id=article_id,
+                    asset_summary=None,
+                    audio_summary=None,
+                    stage=resume_stage,
+                )
+            if initial_status in MEDIA_JOB_STATUSES or resume_stage in MEDIA_STAGES:
                 return self._run_media_stages(job, article, None)
-            if initial_status in MANUAL_JOB_STATUSES:
+            if resume_stage == "awaiting_manual_assets":
+                return self._set_stage(
+                    job_id,
+                    article_id,
+                    status="awaiting_manual_assets",
+                    stage="awaiting_manual_assets",
+                    progress=50,
+                    release_lease=True,
+                )
+            if initial_status in MANUAL_JOB_STATUSES or resume_stage in MANUAL_STAGES:
                 return self._run_manual_assembly(job, article)
+            if resume_stage == "awaiting_review":
+                return self._set_stage(
+                    job_id,
+                    article_id,
+                    status="awaiting_review",
+                    stage="awaiting_review",
+                    progress=90,
+                    release_lease=True,
+                )
             settings = ContentSettings.from_row(self._store.get_content_settings())
             generator = self._resolve_generator(settings.model)
 
@@ -443,7 +485,8 @@ class JobRunner:
                     production_mode,
                 )
 
-            if settings.approval_required:
+            script_status = str(script.get("status") or "")
+            if settings.approval_required and script_status != "approved":
                 stage = "awaiting_review"
                 if not self._set_stage(
                     job_id,
@@ -462,53 +505,33 @@ class JobRunner:
                     message="Script dan storyboard menunggu review admin",
                     details={"script_id": str(script["id"])},
                 )
-            else:
-                stage = "approved"
+                return True
+
+            stage = "approved"
+            if script_status != "approved":
                 self._store.approve_script(str(script["id"]))
-                if not self._set_stage(
-                    job_id,
-                    article_id,
-                    status="approved",
-                    stage=stage,
-                    progress=45,
-                ):
-                    return False
-                self._store.log_event(
-                    job_id=job_id,
-                    article_id=article_id,
-                    stage=stage,
-                    level="info",
-                    message="Script dan storyboard disetujui otomatis",
-                    details={"script_id": str(script["id"])},
-                )
-                return self._run_media_stages(job, article, script)
-            return True
+            if not self._set_stage(
+                job_id,
+                article_id,
+                status="approved",
+                stage=stage,
+                progress=45,
+            ):
+                return False
+            self._store.log_event(
+                job_id=job_id,
+                article_id=article_id,
+                stage=stage,
+                level="info",
+                message="Script dan storyboard disetujui otomatis",
+                details={"script_id": str(script["id"])},
+            )
+            return self._run_media_stages(job, article, script)
         except Exception as exc:
             logger.exception(
                 "content pipeline failed",
                 extra={"job_id": job_id, "article_id": article_id, "stage": stage},
             )
-            try:
-                self._store.fail_job(
-                    job_id,
-                    self._worker_id,
-                    stage=stage,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-                self._store.log_event(
-                    job_id=job_id,
-                    article_id=article_id,
-                    stage=stage,
-                    level="error",
-                    message="Pipeline AI gagal",
-                    details={
-                        "worker_id": self._worker_id,
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
-                    },
-                )
-            except Exception:
-                logger.exception("failed to record job failure", extra={"job_id": job_id})
-            return False
+            return self._handle_failure(job, article_id, stage, exc)
         finally:
             lease.stop()

@@ -31,7 +31,7 @@ import {
 } from "@/lib/queries";
 import type { JobStatus, QcDetails } from "@/lib/types";
 
-import { regenerateVideoAction } from "../../actions";
+import { deleteVideoFileAction, regenerateVideoAction } from "../../actions";
 
 export const metadata: Metadata = { title: "Detail video" };
 
@@ -282,6 +282,24 @@ export default async function VideoDetailPage({ params }: { params: Promise<{ id
               >
                 Buka thumbnail
               </a>
+            ) : null}
+            {hasFile ? (
+              <details className="min-w-0">
+                <summary className={QUIET_BUTTON_CLASS}>Hapus file sekarang</summary>
+                <form action={deleteVideoFileAction} className="mt-2 max-w-sm">
+                  <input type="hidden" name="video_id" value={video.id} />
+                  <p className="text-sm leading-relaxed text-muted">
+                    File MP4 dan SRT dihapus permanen dari penyimpanan. Thumbnail, metadata, dan
+                    log tetap tersimpan. Tindakan ini tidak bisa dibatalkan.
+                  </p>
+                  <button
+                    type="submit"
+                    className={`${QUIET_BUTTON_CLASS} mt-2 border-accent text-accent`}
+                  >
+                    Konfirmasi hapus file
+                  </button>
+                </form>
+              </details>
             ) : null}
           </div>
 

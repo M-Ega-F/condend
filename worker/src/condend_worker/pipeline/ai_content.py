@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +29,21 @@ STORYBOARD_SYSTEM = (
 )
 
 ARTICLE_TEXT_LIMIT = 18_000
+
+logger = logging.getLogger(__name__)
+
+
+def _record_gemini_usage(store: Any, job_id: str | None = None) -> None:
+    try:
+        store.record_provider_usage(
+            provider="gemini",
+            usage_type="gemini_request",
+            units=1,
+            unit_label="request",
+            job_id=job_id,
+        )
+    except Exception:
+        logger.exception("failed to record Gemini usage")
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,7 @@ def analyze_article(
         schema=AnalysisResult,
         validator=validate_analysis,
     )
+    _record_gemini_usage(store)
     assert isinstance(result, AnalysisResult)
     eligible = result.eligibility == "eligible" and result.eligibility_score >= settings.min_score
     eligibility_status = "eligible" if eligible else "rejected"
@@ -128,6 +145,7 @@ def generate_script(
         schema=ScriptResult,
         validator=validate_script,
     )
+    _record_gemini_usage(store, job_id)
     assert isinstance(result, ScriptResult)
     script = store.insert_script(
         str(article["id"]),
@@ -181,6 +199,7 @@ def generate_storyboard(
         schema=StoryboardResult,
         validator=lambda value: validate_storyboard(value, production_mode=production_mode),
     )
+    _record_gemini_usage(store, job_id)
     assert isinstance(result, StoryboardResult)
     scenes: list[dict[str, Any]] = []
     for scene in result.scenes:

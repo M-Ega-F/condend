@@ -139,7 +139,7 @@ def test_invalid_output_is_regenerated_once() -> None:
     assert store.analysis["eligibility_status"] == "eligible"
 
 
-def test_second_invalid_output_fails_job() -> None:
+def test_second_invalid_output_schedules_retry() -> None:
     store = FakeStore()
     invalid = default_analysis().model_copy(update={"eligibility_score": 150})
 
@@ -147,9 +147,13 @@ def test_second_invalid_output_fails_job() -> None:
         make_job(store.article["id"])  # type: ignore[index]
     )
 
-    assert result is False
-    assert store.failed_jobs
-    assert "ContentGenerationError" in store.failed_jobs[0][1]
+    assert result is True
+    assert store.failed_jobs == []
+    assert store.scheduled_retries
+    retry = store.scheduled_retries[0]
+    assert "ContentGenerationError" in retry["error"]
+    assert retry["retry_count"] == 1
+    assert retry["delay_seconds"] == 60
 
 
 def test_auto_approval_when_review_is_disabled() -> None:
@@ -190,17 +194,21 @@ def test_approved_job_resumes_media_stages_without_content_generation() -> None:
     assert media.calls[0]["script_id"] == script["id"]
 
 
-def test_media_pipeline_error_marks_job_failed_with_stage() -> None:
+def test_media_pipeline_error_schedules_retry_with_stage() -> None:
     store = FakeStore()
     store.content_settings["approval_required"] = False
     media = FakeMediaPipeline(error=MediaPipelineError("audio_generating", "TTS rusak"))
 
     result = make_runner(store, media_pipeline=media).process(make_job(store.article["id"]))  # type: ignore[index]
 
-    assert result is False
-    assert store.failed_jobs == [("audio_generating", "TTS rusak")]
+    assert result is True
+    assert store.failed_jobs == []
+    retry = store.scheduled_retries[-1]
+    assert retry["stage"] == "audio_generating"
+    assert "TTS rusak" in retry["error"]
+    assert retry["retry_count"] == 1
     assert store.logs[-1]["stage"] == "audio_generating"
-    assert store.logs[-1]["level"] == "error"
+    assert store.logs[-1]["level"] == "warning"
 
 
 def test_media_stage_lease_lost_returns_false_without_failing_job() -> None:
@@ -298,7 +306,7 @@ def test_manual_assembly_validation_failure_stops_before_render() -> None:
     assert store.failed_jobs == []
 
 
-def test_manual_assembly_error_marks_job_failed() -> None:
+def test_manual_assembly_error_schedules_retry() -> None:
     store = FakeStore()
     store.scripts = [
         {
@@ -313,6 +321,77 @@ def test_manual_assembly_error_marks_job_failed() -> None:
     job["production_mode"] = "manual_clips"
     job["status"] = "manual_assets_ready"
 
-    assert make_runner(store, manual_assembly=assembly).process(job) is False
+    assert make_runner(store, manual_assembly=assembly).process(job) is True
 
-    assert store.failed_jobs == [("assembling", "klip rusak")]
+    assert store.failed_jobs == []
+    retry = store.scheduled_retries[-1]
+    assert retry["stage"] == "assembling"
+    assert "klip rusak" in retry["error"]
+
+def test_retry_exhausted_marks_job_failed() -> None:
+    store = FakeStore()
+    store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline(error=MediaPipelineError("audio_generating", "TTS rusak"))
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["retry_count"] = 3
+
+    assert make_runner(store, media_pipeline=media).process(job) is False
+
+    assert store.scheduled_retries == []
+    assert store.failed_jobs
+    assert "TTS rusak" in store.failed_jobs[0][1]
+
+
+def test_retry_uses_exponential_backoff() -> None:
+    store = FakeStore()
+    store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline(error=MediaPipelineError("audio_generating", "TTS rusak"))
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["retry_count"] = 2
+
+    make_runner(store, media_pipeline=media).process(job)
+
+    assert store.scheduled_retries[-1]["retry_count"] == 3
+    assert store.scheduled_retries[-1]["delay_seconds"] == 240
+
+
+def test_retry_scheduled_job_resumes_from_saved_stage() -> None:
+    store = FakeStore()
+    script = {
+        "id": str(uuid.uuid4()),
+        "article_id": store.article["id"],  # type: ignore[index]
+        "status": "approved",
+        "full_text": "Narasi lengkap.",
+    }
+    store.scripts = [script]
+    media = FakeMediaPipeline()
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["status"] = "retry_scheduled"
+    job["current_stage"] = "asset_generating"
+
+    assert make_runner(store, media_pipeline=media).process(job) is True
+
+    assert media.calls and media.calls[0]["script_id"] == script["id"]
+    assert not any(
+        update[1] in ("analyzing", "script_generating", "storyboard_generating")
+        for update in store.job_updates
+    )
+    assert store.job_status_calls[-1]["status"] == "rendering"
+
+
+def test_kill_switch_pause_does_not_exhaust_retries() -> None:
+    from condend_worker.pipeline.media import ProductionPausedError
+
+    store = FakeStore()
+    store.content_settings["approval_required"] = False
+    media = FakeMediaPipeline(
+        error=ProductionPausedError("asset_generating", "Kill switch aktif")
+    )
+    job = make_job(store.article["id"])  # type: ignore[index]
+    job["retry_count"] = 2
+
+    assert make_runner(store, media_pipeline=media).process(job) is True
+
+    retry = store.scheduled_retries[-1]
+    assert retry["retry_count"] == 2
+    assert retry["delay_seconds"] == 3600

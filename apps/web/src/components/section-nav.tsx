@@ -8,8 +8,11 @@ const LINKS = [
   { href: "/sumber", label: "Sumber" },
   { href: "/artikel", label: "Artikel" },
   { href: "/antrean", label: "Antrean" },
+  { href: "/gagal", label: "Gagal" },
   { href: "/video", label: "Video" },
   { href: "/aktivitas", label: "Aktivitas" },
+  { href: "/pengaturan", label: "Pengaturan" },
+  { href: "/biaya", label: "Biaya" },
 ] as const;
 
 export function SectionNav() {

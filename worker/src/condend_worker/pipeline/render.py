@@ -17,6 +17,7 @@ from condend_worker.media.config import MediaSettings
 from condend_worker.media.probe import MediaToolError, probe_media, require_tool
 from condend_worker.media.qc import QCInputs, QCResult, run_quality_checks
 from condend_worker.media.subtitles import SubtitleCue
+from condend_worker.reliability import schedule_or_fail
 from condend_worker.runner import LeaseKeeper
 from condend_worker.storage import ObjectStorage, StorageError, build_storage
 
@@ -329,6 +330,14 @@ class RenderProcessor:
         started = time.monotonic()
         try:
             storage = self._storage()
+            try:
+                controls = self._store.get_production_controls()
+            except Exception:
+                logger.exception("failed to read production controls", extra={"job_id": job_id})
+                controls = {}
+            if bool(controls.get("kill_switch")):
+                self._record_failure(job, article_id, stage, "Kill switch aktif", pause=True)
+                return False
             if not self._set_stage(job_id, status="rendering", stage="rendering", progress=8):
                 return False
             article = self._store.get_article(article_id)
@@ -555,6 +564,22 @@ class RenderProcessor:
             if not self._store.complete_job(job_id, self._worker_id, stage="completed"):
                 logger.warning("lease lost before completing render job", extra={"job_id": job_id})
                 return False
+            try:
+                self._store.record_provider_usage(
+                    provider="northflank",
+                    usage_type="render",
+                    units=round(time.monotonic() - started, 1),
+                    unit_label="seconds",
+                    job_id=job_id,
+                    metadata={
+                        "duration_seconds": round(float(duration), 2),
+                        "width": width,
+                        "height": height,
+                        "fps": fps,
+                    },
+                )
+            except Exception:
+                logger.exception("failed to record render usage", extra={"job_id": job_id})
             self._log(
                 job_id,
                 article_id,
@@ -579,37 +604,55 @@ class RenderProcessor:
                 "render job failed",
                 extra={"job_id": job_id, "stage": stage, "error": str(exc)},
             )
-            self._record_failure(job_id, article_id, stage, str(exc))
+            self._record_failure(job, article_id, stage, str(exc))
             return False
         except StorageError as exc:
             logger.error(
                 "render job storage failure",
                 extra={"job_id": job_id, "stage": stage, "error": str(exc)},
             )
-            self._record_failure(job_id, article_id, stage, f"Storage gagal: {exc}")
+            self._record_failure(job, article_id, stage, f"Storage gagal: {exc}")
             return False
         except Exception as exc:
             logger.exception(
                 "render job crashed",
                 extra={"job_id": job_id, "stage": stage},
             )
-            self._record_failure(job_id, article_id, stage, f"{type(exc).__name__}: {exc}")
+            self._record_failure(job, article_id, stage, f"{type(exc).__name__}: {exc}")
             return False
         finally:
             lease.stop()
             shutil.rmtree(workdir, ignore_errors=True)
 
-    def _record_failure(self, job_id: str, article_id: str, stage: str, message: str) -> None:
+    def _record_failure(
+        self,
+        job: Mapping[str, Any],
+        article_id: str,
+        stage: str,
+        message: str,
+        *,
+        pause: bool = False,
+    ) -> None:
+        job_id = str(job["id"])
         try:
-            self._store.fail_job(
-                job_id, self._worker_id, stage=stage, error=f"{message} (dapat di-regenerate)"
+            outcome = schedule_or_fail(
+                self._store,
+                job,
+                self._worker_id,
+                stage=stage,
+                error=f"{message} (dapat di-regenerate)",
+                pause=pause,
             )
             self._log(
                 job_id,
                 article_id,
                 stage=stage,
-                level="error",
-                message="Render job gagal",
+                level="warning" if outcome == "retry" else "error",
+                message=(
+                    "Render job gagal sementara; dijadwalkan ulang dengan backoff"
+                    if outcome == "retry"
+                    else "Render job gagal"
+                ),
                 details={"worker_id": self._worker_id, "error": message},
             )
         except Exception:

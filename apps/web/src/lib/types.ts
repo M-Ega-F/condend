@@ -274,3 +274,21 @@ export type LogRow = {
   provider: string | null;
   created_at: string;
 };
+
+export type ProviderUsageRow = {
+  id: string;
+  provider: string;
+  usage_type: string;
+  units: number | string;
+  unit_label: string;
+  estimated_cost_usd: number | string;
+  job_id: string | null;
+  metadata: Record<string, unknown>;
+  recorded_at: string;
+};
+
+export type AppSettingRow = {
+  key: string;
+  value: unknown;
+  updated_at: string;
+};

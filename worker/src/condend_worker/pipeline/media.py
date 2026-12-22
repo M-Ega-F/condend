@@ -76,6 +76,10 @@ class StageLeaseLostError(Exception):
     """The worker lost its lease while preparing media."""
 
 
+class ProductionPausedError(MediaPipelineError):
+    """Production is paused (kill switch); the job should retry later instead of failing."""
+
+
 @dataclass(frozen=True)
 class TimelineSlot:
     scene_id: str
@@ -215,7 +219,7 @@ class MediaPipeline:
         article_id = str(article["id"])
         row = self._store.get_media_settings_row()
         if bool(row.get("kill_switch")):
-            raise MediaPipelineError(
+            raise ProductionPausedError(
                 "asset_generating",
                 "Kill switch aktif di pengaturan; matikan terlebih dahulu sebelum produksi.",
             )
@@ -287,7 +291,7 @@ class MediaPipeline:
         article_id = str(article["id"])
         row = self._store.get_media_settings_row()
         if bool(row.get("kill_switch")):
-            raise MediaPipelineError(
+            raise ProductionPausedError(
                 "audio_generating",
                 "Kill switch aktif di pengaturan; matikan terlebih dahulu sebelum produksi.",
             )

@@ -221,3 +221,27 @@ export const MEDIA_ASSET_TYPE_LABEL: Record<string, string> = {
   music: "Musik latar",
   thumbnail: "Thumbnail",
 };
+
+const PROVIDER_LABELS: Record<string, string> = {
+  gemini: "Gemini",
+  workers_ai: "Workers AI",
+  pollinations: "Pollinations",
+  edge_tts: "Edge TTS",
+  piper: "Piper",
+  northflank: "Northflank",
+  r2: "Cloudflare R2",
+  ffmpeg: "ffmpeg",
+  pixabay: "Pixabay",
+};
+
+export function providerLabel(value: string): string {
+  return PROVIDER_LABELS[value] ?? value;
+}
+
+export const USAGE_TYPE_LABEL: Record<string, string> = {
+  gemini_request: "Request teks",
+  image: "Gambar",
+  tts: "Karakter suara",
+  music: "Trek musik",
+  render: "Render video",
+};

@@ -162,6 +162,18 @@ class FakeStore:
         self.job_updates: list[tuple[str, str, int]] = []
         self.job_status_calls: list[dict[str, Any]] = []
         self.failed_jobs: list[tuple[str, str]] = []
+        self.scheduled_retries: list[dict[str, Any]] = []
+        self.production_controls: dict[str, Any] = {
+            "kill_switch": False,
+            "daily_video_cap": 10,
+            "quota_limits": {},
+            "retry_policy": {
+                "max_retries": 3,
+                "base_delay_seconds": 60,
+                "max_delay_seconds": 3600,
+            },
+        }
+        self.completed_today = 0
         self.article_statuses: list[str] = []
         self.approved_scripts: list[str] = []
         self.fail_stage = False
@@ -326,6 +338,36 @@ class FakeStore:
     def fail_job(self, job_id: str, worker_id: str, *, stage: str, error: str) -> bool:
         self.failed_jobs.append((stage, error))
         return True
+
+    def schedule_retry(
+        self,
+        job_id: str,
+        worker_id: str,
+        *,
+        stage: str,
+        error: str,
+        retry_count: int,
+        delay_seconds: int,
+        max_retries: int,
+    ) -> bool:
+        self.scheduled_retries.append(
+            {
+                "job_id": job_id,
+                "worker_id": worker_id,
+                "stage": stage,
+                "error": error,
+                "retry_count": retry_count,
+                "delay_seconds": delay_seconds,
+                "max_retries": max_retries,
+            }
+        )
+        return True
+
+    def get_production_controls(self) -> dict[str, Any]:
+        return dict(self.production_controls)
+
+    def count_completed_videos_today(self) -> int:
+        return self.completed_today
 
     # -- Phase 4 media pipeline / library -------------------------------
     def claim_next_render_job(
