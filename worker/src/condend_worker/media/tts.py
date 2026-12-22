@@ -124,7 +124,7 @@ class EdgeTTSProvider:
                 voice=voice,
                 rate=normalize_rate(rate),
                 boundary="WordBoundary",
-                receive_timeout=self._timeout_seconds,
+                receive_timeout=max(1, int(self._timeout_seconds)),
             )
             audio = bytearray()
             chunks: list[dict[str, Any]] = []

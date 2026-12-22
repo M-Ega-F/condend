@@ -119,7 +119,7 @@ def test_edge_tts_provider_collects_audio_and_boundaries(monkeypatch) -> None:  
     fake_module.Communicate = FakeCommunicate  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "edge_tts", fake_module)
 
-    provider = EdgeTTSProvider(timeout_seconds=30)
+    provider = EdgeTTSProvider(timeout_seconds=30.7)
     result = provider.synthesize(text="Halo", voice="id-ID-GadisNeural", rate="10%")
 
     assert result.data == b"mp3-bytes"
